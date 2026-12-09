@@ -1,0 +1,42 @@
+{
+  "version": "2026-11-22",
+  "pins": [
+    {
+      "name": "arj",
+      "version": "3.10.22-14",
+      "url": "https://mirrors.ustc.edu.cn/archlinux/extra/os/x86_64/arj-3.10.22-14-x86_64.pkg.tar.zst",
+      "sha256": "d1a3cbcbcee984ab298da493e1ead189fabe8d94f3459fac5be9738a926e68ce",
+      "size": 138407,
+      "trust": "pgpVerified",
+      "note": "Arch 官方仓库包，PGP 签名已验证"
+    },
+    {
+      "name": "dpkg-deb",
+      "version": "1.23.11-1",
+      "url": "https://mirrors.ustc.edu.cn/archlinux/extra/os/x86_64/dpkg-1.23.11-1-x86_64.pkg.tar.zst",
+      "sha256": "47780df7542be2198013106a79d821b62e082462d4ebb8fdc9b527519cc2a63c",
+      "size": 1747254,
+      "trust": "pgpVerified",
+      "note": "Arch 官方仓库包，PGP 签名已验证"
+    },
+    {
+      "name": "lha",
+      "version": "0.6.0-1",
+      "url": "https://mirrors.ustc.edu.cn/archlinux/extra/os/x86_64/lhasa-0.6.0-1-x86_64.pkg.tar.zst",
+      "sha256": "b199cf56cad316ea517c223a80265097102cfcdf282b5f38511faabc528cee96",
+      "size": 46478,
+      "trust": "pgpVerified",
+      "note": "Arch 官方仓库包，PGP 签名已验证"
+    },
+    {
+      "name": "rar",
+      "version": "",
+      "url": "https://www.rarlab.com/rar/rarlinux-x64-723.tar.gz",
+      "sha256": "",
+      "size": 0,
+      "trust": "tofu",
+      "note": "上游未提供签名，采用首次下载信任（TOFU）"
+    }
+  ],
+  "signature": "aae143bebf6a03bb627d0fb87e1e2cbb1a9ab5337d3898f961b16063ce223af1128cd27dd3be73688581f67e6f55ab8d16b7428b2cb9f4044e0f1070bd441d07"
+}

@@ -1,0 +1,1678 @@
+#!/usr/bin/env bash
+# ARCHIVE 7 USB 写入 helper —— 经 pkexec 以 root 运行。
+#
+# 设计原则：
+# 1. 白名单子命令：只接受本脚本定义的动作，不执行任意命令。
+# 2. 设备参数强校验：只允许 /dev/sdX、/dev/nvmeXnX、/dev/mmcblkX 整盘节点，
+#    分区节点与普通文件一律拒绝（防止误写）。
+# 3. 取消协议：所有耗时操作后台运行，主循环每秒探测 stdin。
+#    父进程关闭 stdin（EOF）= 取消 → kill 子操作并以 130 退出。
+#    （app 是普通用户进程，无法 kill root 进程，只能用此协议。）
+# 4. 进度：dd status=progress 与 7z -bsp1 的输出直接继承 stderr/stdout，
+#    由 app 侧解析。
+#
+# 用法：a7-flash-helper <subcommand> [args...]
+# 子命令：
+#   write-image <iso> <device>                    dd 模式写入（可取消）
+#   verify-hash  <device> <sizeBytes>             读设备前 sizeBytes 字节算 SHA-256
+#   wipe         <device>                         全盘清零（可取消，破坏性）
+#   badblocks    <device> <passes>                坏块检测 N 轮（随机模式写+校验，破坏性）
+#   freedos      <device> <bs> <kernel> <command> 创建 FreeDOS 引导盘（分区/格式化/
+#                                                 文件/PBR BPB 修补/GRUB MBR 链式引导）
+#   iso-boot     <device> <bootimg> <coreimg>     非混合 ISO 修补：写 GRUB（iso9660）
+#                                                 引导代码到整盘镜像（无 grub.cfg，内嵌配置）
+#   iso-stage1   <device> <persistMiB> [label] [quick] [mbr|gpt]  Ubuntu ISO 模式：
+#                                                 FAT32 主分区 + ext4 casper-rw 持久分区
+#                                                 GPT 时 FAT 分区为 ESP（仅 UEFI）
+#   iso-copy     <iso> <mp> <sevenz>               解包 ISO 到挂载点并在 grub.cfg 注入 persistent
+#   msg-mbr      <device> <msgbin> <msgfile>      保护提示 MBR（Rufus res/mbr msg.S，GPL-3）：
+#                                                 BIOS 误引导 UEFI-only 盘时显示提示；
+#                                                 拼接现有分区表，消息写扇区 34（GPT 后）
+#   win-stage1   <device> [mode] [uefiimg]        分区 + 格式化；
+#                                                 mode = mbr-uefi | mbr-bios | gpt-uefi
+#                                                 （默认 mbr-uefi 兼容旧调用）
+#                                                 mbr-uefi  : MBR + FAT32 + 活动标记
+#                                                 gpt-uefi  : GPT + ESP(FAT32, EF00)
+#                                                 mbr-bios  : MBR + NTFS + 活动标记
+#   win-mount    <device>                         挂载第一分区（自动识别 fs），输出挂载点
+#   win-umount   <mountpoint>                     卸载
+#   win-copy     <iso> <mp> <sevenz> <wimlib> <tmpdir> [fs] [esd-convert]
+#                复制 ISO 内容到挂载点；FAT32 下 install.wim 单独提取并按需
+#                拆分为 install.swm；NTFS 下直接复制（无 4GB 限制）。
+#                esd-convert=1 时 FAT32 超限的 install.esd 先由 wimlib 导出为
+#                WIM 再拆分；加密 ESD 会真实失败，不伪装成功。
+#   win-customize <mp> <wimlib> <xmlfile> [bypass]     Windows 体验定制：把 unattend.xml
+#                                                 注入 sources/boot.wim 的 Panther 目录；
+#                                                 bypass=1 时置空 appraiserres.dll
+#   win-boot     <device> <mp> <bootimg> <coreimg>
+#                BIOS 引导：写 GRUB grub.cfg 到分区，boot.img→MBR，
+#                core.img→MBR 后空隙（链式引导 /bootmgr）
+#   format-disk  <device> <fs> <scheme> <label> <clusterKiB> <quick>
+#                非引导盘：MBR/GPT/SFD（无分区表）+ FAT16/FAT32/NTFS/exFAT/ext2/3/4
+#   ami-prealloc <mp>                            NTFS 关键引导文件连续写入（AMI workaround）
+#   win-ca2023   <mp> <wimlib>                   提取 EFI_EX/Fonts_EX 覆盖 CA 2023 引导器
+#   win-cleanup  <mountpoint> <tmpdir>            卸载并删除临时目录（失败兜底）
+#
+# ── Windows To Go / VHD（便携 Windows）─────────────────────────────────
+#   wtg-stage1   <device> [espMiB] [gpt|mbr]      双分区：FAT32 ESP + NTFS 主分区
+#   wtg-mount    <device>                         挂载两分区，输出 ESP_MP/NTFS_MP
+#   wtg-apply    <wim> <index> <ntfs_mp> <wimlib> wimlib apply 展开系统（可取消）
+#   wtg-boot     <esp_mp> <ntfs_mp>               复制 EFI 引导文件到 ESP
+#   wtg-bcd      <esp_mp> <hivexsh> <devhex> <oshex> [<defaultguid>]
+#                                                 BCD 设备/路径改写入（hivex 脚本化）
+#   wtg-umount   <esp_mp> <ntfs_mp>               卸载两分区
+#   vhd-create   <path> <sizeMiB> [vhdx|vhd]      qemu-img 创建虚拟磁盘
+#   vhd-attach   <path>                            qemu-nbd 连接，输出 NBD_DEV
+#   vhd-detach   <nbd>                            qemu-nbd 断开
+#   mount-one    <device> [ntfs|vfat|ext4]        挂载单个分区，输出 MP
+#   umount-one   <mountpoint>                     卸载单个分区
+#   benchmark    <mountpoint> [sizeMiB]            顺序写读测速（O_DIRECT 绕缓存）
+#   verify-cap    <device>                        真实容量验证：写 0xAA 填满后读回统计异常字节
+
+set -u
+# pkexec 清空环境后 locale 不确定，强制 C 保证 dd 的进度输出为英文，
+# app 侧的进度正则才能稳定匹配。
+export LC_ALL=C
+export LANG=C
+
+if [ "$(id -u)" != "0" ]; then
+  echo "helper 必须以 root 运行" >&2
+  exit 71
+fi
+
+# 统一监视进程：持有 stdin 与取消标记，子 helper 独占一个进程组。
+# 任何尚未单独接入 run_cancellable 的 root 子命令也能整体取消。
+if [ "${A7_HELPER_CHILD:-0}" != "1" ]; then
+  WATCH_CANCEL=""
+  if [ "${1:-}" = "--cancel-file" ]; then WATCH_CANCEL="${2:-}"; fi
+  if [ -n "$WATCH_CANCEL" ] && [ -e "$WATCH_CANCEL" ]; then
+    echo "CANCELLED"
+    exit 130
+  fi
+  setsid env A7_HELPER_CHILD=1 "$0" "$@" < /dev/null &
+  child=$!
+  cancelled=0
+  while kill -0 "$child" 2>/dev/null; do
+    if [ -n "$WATCH_CANCEL" ] && [ -e "$WATCH_CANCEL" ]; then
+      cancelled=1
+      break
+    fi
+    if ! read -r -t 0.2 -u 0 line; then
+      read_rc=$?
+      if [ "$read_rc" -eq 1 ] || [ "$read_rc" -eq 0 ]; then sleep 0.2; fi
+      continue
+    fi
+    if [ "$line" = "CANCEL" ]; then
+      cancelled=1
+      break
+    fi
+  done
+  if [ "$cancelled" -eq 1 ]; then
+    kill -TERM -- "-$child" 2>/dev/null || kill -TERM "$child" 2>/dev/null || true
+    for _t in 1 2 3 4 5; do
+      kill -0 "$child" 2>/dev/null || break
+      sleep 1
+    done
+    kill -KILL -- "-$child" 2>/dev/null || kill -KILL "$child" 2>/dev/null || true
+    wait "$child" 2>/dev/null || true
+    echo "CANCELLED"
+    exit 130
+  fi
+  wait "$child"
+  exit $?
+fi
+
+# ── 参数校验 ──────────────────────────────────────────────────────────────
+check_device_path() {
+  local dev="$1" allow_nbd="${2:-0}"
+  case "$dev" in
+    /dev/sd[a-z]|/dev/sd[a-z][a-z]|/dev/nvme[0-9]n[0-9]|/dev/nvme[0-9][0-9]n[0-9]|/dev/mmcblk[0-9]) ;;
+    /dev/nbd[0-9]|/dev/nbd[0-9][0-9]|/dev/nbd[0-9]p[0-9]|/dev/nbd[0-9][0-9]p[0-9])
+      [ "$allow_nbd" = "1" ] || { echo "拒绝未授权的 NBD 设备: $dev" >&2; exit 65; } ;;
+    *)
+      echo "拒绝非法设备参数: $dev" >&2
+      exit 65 ;;
+  esac
+}
+
+check_verify_target() {
+  local dev="$1"
+  if [ "${A7_FLASH_TEST:-}" = "1" ]; then
+    case "$dev" in
+      /tmp/*|/var/tmp/*) [ -f "$dev" ] || die "校验文件不存在: $dev"; return 0 ;;
+    esac
+  fi
+  check_device "$dev"
+}
+
+check_device_identity() {
+  local dev="$1" actual_serial actual_size actual_sector
+  [ -n "${EXPECT_DEVICE:-}" ] || return 0
+  [ "$dev" = "$EXPECT_DEVICE" ] || return 0
+  [ -n "${EXPECT_SERIAL:-}" ] || die "目标设备缺少序列号，拒绝执行 root 操作"
+  actual_serial=$(lsblk -dnro SERIAL "$dev" 2>/dev/null | awk '{$1=$1; print; exit}')
+  actual_size=$(blockdev --getsize64 "$dev" 2>/dev/null) || die "无法读取目标设备容量"
+  actual_sector=$(blockdev --getss "$dev" 2>/dev/null) || die "无法读取目标设备逻辑扇区"
+  [ "$actual_serial" = "$EXPECT_SERIAL" ] || die "设备序列号已变化，拒绝写入（可能已热插拔）"
+  [ "$actual_size" = "$EXPECT_SIZE" ] || die "设备容量已变化，拒绝写入"
+  [ "$actual_sector" = "$EXPECT_SECTOR" ] || die "设备逻辑扇区已变化，拒绝写入"
+}
+
+check_device() {
+  check_device_path "$1" "${2:-0}"
+  local dev="$1"
+  # 语法合法还必须真实存在且是块设备——dd 的 of= 在目标不存在时会
+  # 静默创建普通文件并"成功"，虚假成功比失败更危险。
+  [ -b "$dev" ] || {
+    echo "拒绝不存在的块设备: $dev" >&2
+    exit 66
+  }
+  check_device_identity "$dev"
+}
+
+first_partition() {
+  local dev="$1" base="${1##*/}" part
+  part=$(lsblk -nrno NAME,PATH -b "$dev" | awk -v b="$base" '$1 == b"p1" || $1 == b"1" {print $2; exit}')
+  if [ -n "$part" ]; then
+    echo "$part"
+  else
+    case "$base" in
+      *nvme*|mmcblk*) echo "${dev}p1" ;;
+      *) echo "${dev}1" ;;
+    esac
+  fi
+}
+
+nth_partition() {
+  local dev="$1" index="$2" base="${1##*/}"
+  lsblk -nrno NAME,PATH -b "$dev" | awk -v b="$base" -v n="$index" '$1 == (b "p" n) || $1 == (b n) {print $2; exit}'
+}
+
+check_iso() {
+  case "$1" in
+    /*) [ -f "$1" ] || { echo "镜像不存在: $1" >&2; exit 66; } ;;
+    *) echo "镜像必须为绝对路径" >&2; exit 65 ;;
+  esac
+}
+
+check_mp() {
+  case "$1" in
+    /mnt/a7usb.*|/media/a7usb.*) ;;
+    # 仅供单元测试：pkexec 会清空环境，生产路径不会带 A7_HELPER_TEST。
+    /tmp/a7usb.*) [ "${A7_HELPER_TEST:-0}" = 1 ] || die "拒绝写入非 helper 挂载点" ;;
+    *) die "拒绝写入非 helper 挂载点" ;;
+  esac
+  [ -d "$1" ] || die "挂载点不存在"
+}
+
+# AMI UEFI NTFS 驱动在读取碎片化文件、且分两次读取停在 run 边界时会静默
+# 返回错误数据。Rufus 4.16 的规避是写 NTFS 文件时按最终大小预分配，尽量
+# 让关键引导文件落在连续簇。这里对 EFI 引导器与 boot.wim 重建文件，
+# 不修改文件内容；卷过度碎片化时仍可能无效（诚实降级）。
+ami_prealloc() {
+  MP="${1:?}"; check_mp "$MP"
+  local count=0 f size tmp base
+  for pattern in "/efi/boot/boot*.efi" "/efi/microsoft/boot/bootmgfw.efi" \
+                 "/bootmgr.efi" "/sources/boot.wim" "/sources/setupprep.exe"; do
+    for f in "$MP"$pattern; do
+      [ -f "$f" ] || continue
+      size=$(stat -c %s "$f") || continue
+      [ "$size" -gt 0 ] || continue
+      tmp=$(mktemp) || continue
+      cp -f "$f" "$tmp" || { rm -f "$tmp"; continue; }
+      rm -f "$f"
+      fallocate -l "$size" "$f" 2>/dev/null || truncate -s "$size" "$f" 2>/dev/null || true
+      if dd if="$tmp" of="$f" bs=1M conv=notrunc status=none 2>/dev/null; then
+        count=$((count + 1))
+      fi
+      rm -f "$tmp"
+    done
+  done
+  sync -f "$MP"
+  echo "AMI_PREALLOC count=$count"
+}
+
+# Windows CA 2023 签名引导器：从 boot.wim 的 EFI_EX/Fonts_EX 目录提取，
+# 去掉 _EX 后缀覆盖目标引导文件。镜像不含这些目录时明确失败。
+ca2023_apply() {
+  MP="${1:?}"; WIMLIB="${2:?}"; check_mp "$MP"
+  [ -x "$WIMLIB" ] || die "wimlib-imagex 不可执行"
+  local WIM="$MP/sources/boot.wim" TMP BASE DEST count=0
+  [ -f "$WIM" ] || die "镜像缺少 sources/boot.wim"
+  TMP=$(mktemp -d) || die "无法创建临时目录"
+  if ! "$WIMLIB" extract "$WIM" 2 'Windows\Boot\EFI_EX' 'Windows\Boot\Fonts_EX' \
+      --dest-dir="$TMP" >/dev/null 2>&1; then
+    "$WIMLIB" extract "$WIM" 1 'Windows\Boot\EFI_EX' 'Windows\Boot\Fonts_EX' \
+      --dest-dir="$TMP" >/dev/null 2>&1 || {
+        rm -rf "$TMP"; die "镜像不含 Windows CA 2023 引导器（EFI_EX/Fonts_EX）"
+      }
+  fi
+  local list
+  list=$(mktemp) || die "无法创建文件列表"
+  find "$TMP" -type f >"$list" 2>/dev/null
+  while IFS= read -r f; do
+    rel=${f#"$TMP"/}
+    BASE=$(basename "$f" | sed -E 's/_[Ee][Xx]//')
+    case "$rel" in
+      *EFI_EX*)
+        if echo "$BASE" | grep -qi '^bootx64'; then
+          DEST="$MP/efi/boot/$BASE"
+        else
+          DEST="$MP/efi/microsoft/boot/$BASE"
+        fi
+        ;;
+      *Fonts_EX*) DEST="$MP/efi/microsoft/boot/fonts/$BASE" ;;
+      *) continue ;;
+    esac
+    mkdir -p "$(dirname "$DEST")" || continue
+    cp -f "$f" "$DEST" || continue
+    count=$((count + 1))
+  done <"$list"
+  rm -f "$list"
+  rm -rf "$TMP"
+  [ "$count" -gt 0 ] || die "镜像中的 EFI_EX/Fonts_EX 为空"
+  sync -f "$MP"
+  echo "CA2023_DONE count=$count"
+}
+
+# ── 可取消运行器 ──────────────────────────────────────────────────────────
+# 后台运行 "$@"，每秒探测 stdin：
+#   - 收到 "CANCEL" 行 → kill 子操作，130 退出（父进程主动取消）；
+#   - stdin EOF（pkexec 不转发或父进程退出）→ 继续轮询取消标记；
+#     没有标记时仍让操作自然完成，避免把设备留在半写状态。
+_cancel_child() {
+  local pid="$1"
+  # helper 以 root 运行，SIGKILL 可用：dd 卡在块设备 I/O 等待时
+  # SIGTERM 可能很久才送达，先 TERM 后最多 5 秒无退出就升级 KILL。
+  kill "$pid" 2>/dev/null
+  for _t in 1 2 3 4 5; do
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 1
+  done
+  kill -9 "$pid" 2>/dev/null
+  wait "$pid" 2>/dev/null
+  echo "CANCELLED"
+  exit 130
+}
+
+ensure_active() {
+  if [ -n "${CANCEL_FILE:-}" ] && [ -e "$CANCEL_FILE" ]; then
+    echo "CANCELLED"
+    exit 130
+  fi
+}
+
+run_cancellable() {
+  "$@" &
+  local pid=$!
+  while kill -0 "$pid" 2>/dev/null; do
+    if [ -n "$CANCEL_FILE" ] && [ -e "$CANCEL_FILE" ]; then
+      _cancel_child "$pid"
+    fi
+    # 0.2 秒轮询（1 秒对大镜像没问题，但短操作会错过取消）。
+    if ! read -r -t 0.2 -u 0 line; then
+      rc=$?
+      if [ "$rc" -eq 1 ] || [ "$rc" -eq 0 ]; then
+        # pkexec 可能关闭 stdin；仍轮询取消标记，无标记时让操作自然完成。
+        sleep 0.2
+      fi
+      continue
+    fi
+    if [ "$line" = "CANCEL" ]; then
+      _cancel_child "$pid"
+    fi
+    if [ -n "$CANCEL_FILE" ] && [ -e "$CANCEL_FILE" ]; then
+      _cancel_child "$pid"
+    fi
+  done
+  wait "$pid"
+  return $?
+}
+
+hash_file_excluding_cancellable() {
+  local file="$1" size="$2" offset="$3" length="$4" end tail
+  end=$((offset + length))
+  tail=$((size - end))
+  (
+    set -o pipefail
+    {
+      if [ "$offset" -gt 0 ]; then
+        run_cancellable dd if="$file" bs=4M iflag=skip_bytes,count_bytes skip=0 count="$offset" status=none
+      fi
+      if [ "$tail" -gt 0 ]; then
+        run_cancellable dd if="$file" bs=4M iflag=skip_bytes,count_bytes skip="$end" count="$tail" status=none
+      fi
+    } | sha256sum | awk '{print $1}'
+  )
+}
+
+die() {
+  echo "HELPER_ERROR: $*" >&2
+  exit 1
+}
+
+# mkfs_fat32 <分区> [卷标] [每簇扇区数] [1=快速|0=完全] [逻辑扇区字节 512|4096]
+mkfs_fat32() {
+  local dev="$1" label="${2:-A7USB}" spc="${3:-8}" quick="${4:-1}" sector="${5:-512}"
+  case "$spc" in 1|2|4|8|16|32|64|128) ;; *) die "非法簇大小（每簇扇区数）: $spc" ;; esac
+  case "$sector" in 512|1024|2048|4096) ;; *) die "非法逻辑扇区大小: $sector" ;; esac
+  case "$label" in
+    *[!A-Za-z0-9_-]*) die "卷标只允许字母、数字、下划线与连字符" ;;
+  esac
+  [ "${#label}" -le 11 ] || die "卷标不得超过 11 个字符"
+  # 完全格式化 = 先清零该分区（慢），快速格式化直接建文件系统。
+  if [ "$quick" = "0" ]; then
+    ensure_active
+    run_cancellable dd if=/dev/zero of="$dev" bs=4M status=none conv=fsync \
+      || die "完全格式化清零失败"
+  fi
+  # -S：逻辑扇区字节数。4Kn 盘（4096）必须显式指定，否则 BPB 按 512
+  # 描述几何，固件与 Windows 都认不出文件系统。-s 是每簇扇区数。
+  ensure_active
+  if command -v mkfs.vfat >/dev/null 2>&1; then
+    run_cancellable mkfs.vfat -F 32 -S "$sector" -s "$spc" -n "$label" "$dev" \
+      || die "mkfs.vfat 失败（是否缺少 dosfstools？）"
+  elif command -v mkfs.fat >/dev/null 2>&1; then
+    run_cancellable mkfs.fat -F 32 -S "$sector" -s "$spc" -n "$label" "$dev" \
+      || die "mkfs.fat 失败"
+  else
+    die "缺少 mkfs.vfat（请安装 dosfstools）"
+  fi
+  ensure_active
+}
+
+# ── 子命令 ────────────────────────────────────────────────────────────────
+# 取消标记文件：pkexec 不保证把 stdin 转发给 root helper，因此除 stdin
+# CANCEL 行外，额外支持 app 写入标记文件（app 可写、root 可读）；
+# helper 每秒检查一次，绕开 pkexec 的 stdin 行为。
+CANCEL_FILE=""
+EXPECT_DEVICE=""
+EXPECT_SERIAL=""
+EXPECT_SIZE=""
+EXPECT_SECTOR=""
+while [ "${1:-}" = "--cancel-file" ] || [ "${1:-}" = "--expect-device" ]; do
+  case "$1" in
+    --cancel-file)
+      CANCEL_FILE="${2:-}"
+      shift 2 ;;
+    --expect-device)
+      EXPECT_DEVICE="${2:-}"
+      EXPECT_SERIAL="${3:-}"
+      EXPECT_SIZE="${4:-}"
+      EXPECT_SECTOR="${5:-}"
+      shift 5 ;;
+  esac
+done
+
+cmd="${1:-}"
+shift || true
+
+case "$cmd" in
+  preflight)
+    DEV="${1:?缺少设备参数}"
+    IMAGE="${2:-}"
+    REQUIRED_TARGET="${3:-0}"
+    REQUIRED_TMP="${4:-0}"
+    TMPDIR="${5:-/tmp}"
+    check_device "$DEV"
+    case "$REQUIRED_TARGET" in ''|*[!0-9]*) die "目标容量要求必须为数字" ;; esac
+    case "$REQUIRED_TMP" in ''|*[!0-9]*) die "临时空间要求必须为数字" ;; esac
+    ACTUAL_SIZE=$(blockdev --getsize64 "$DEV") || die "无法读取设备容量"
+    [ "$ACTUAL_SIZE" -ge "$REQUIRED_TARGET" ] || die "目标设备容量不足"
+    if [ -n "$IMAGE" ]; then
+      check_iso "$IMAGE"
+      IMAGE_SIZE=$(stat -Lc %s "$IMAGE") || die "无法读取镜像大小"
+      [ "$IMAGE_SIZE" -le "$ACTUAL_SIZE" ] || die "镜像本身大于目标设备"
+    fi
+    AVAIL_KB=$(df -Pk "$TMPDIR" 2>/dev/null | awk 'NR == 2 {print $4; exit}')
+    case "$AVAIL_KB" in ''|*[!0-9]*) die "无法读取临时目录可用空间" ;; esac
+    AVAIL_BYTES=$((AVAIL_KB * 1024))
+    [ "$AVAIL_BYTES" -ge "$REQUIRED_TMP" ] || die "本地临时空间不足"
+    echo "PREFLIGHT_OK deviceSize=$ACTUAL_SIZE tempFree=$AVAIL_BYTES"
+    ;;
+
+  verify-layout)
+    DEV="${1:?缺少设备参数}"; SCHEME="${2:?}"; FS="${3:?}"; INDEX="${4:-1}"
+    check_verify_target "$DEV"
+    case "$SCHEME" in mbr|gpt|sfd) ;; *) die "非法分区方案: $SCHEME" ;; esac
+    case "$INDEX" in ''|*[!0-9]*) die "分区序号必须为数字" ;; esac
+    if [ "$SCHEME" = "sfd" ]; then
+      TARGET="$DEV"
+    else
+      DUMP=$(sfdisk --dump "$DEV" 2>/dev/null) || die "无法读取分区表"
+      echo "$DUMP" | grep -q ': start=' || die "分区表没有有效分区"
+      EXPECTED_PTTYPE="$SCHEME"
+      [ "$SCHEME" = "mbr" ] && EXPECTED_PTTYPE=dos
+      ACTUAL_PTTYPE=$(blkid -p -o value -s PTTYPE "$DEV" 2>/dev/null) || die "无法读取分区表类型"
+      [ "$ACTUAL_PTTYPE" = "$EXPECTED_PTTYPE" ] || die "分区表类型与预期不符"
+      TARGET=$(nth_partition "$DEV" "$INDEX")
+      if [ "${A7_FLASH_TEST:-}" = "1" ]; then
+        [ -f "$TARGET" ] || die "目标分区不存在: index=$INDEX"
+      else
+        [ -b "$TARGET" ] || die "目标分区不存在: index=$INDEX"
+      fi
+    fi
+    ACTUAL_FS=$(blkid -p -o value -s TYPE "$TARGET" 2>/dev/null) || die "无法读取文件系统超级块"
+    case "$FS" in
+      fat16|fat32) EXPECTED_FS=vfat ;;
+      *) EXPECTED_FS="$FS" ;;
+    esac
+    [ "$ACTUAL_FS" = "$EXPECTED_FS" ] || die "文件系统与预期不符: expected=$EXPECTED_FS actual=$ACTUAL_FS"
+    echo "LAYOUT_OK scheme=$SCHEME fs=$ACTUAL_FS target=$TARGET"
+    ;;
+
+  verify-files)
+    MP="${1:?}"; shift
+    check_mp "$MP"
+    [ "$#" -gt 0 ] || die "未指定需要验证的文件"
+    for rel in "$@"; do
+      case "$rel" in /*|*..*) die "非法验证路径: $rel" ;; esac
+      [ -s "$MP/$rel" ] || die "关键文件缺失或为空: $rel"
+    done
+    echo "FILES_OK count=$#"
+    ;;
+
+  verify-windows-files)
+    MP="${1:?}"; FS="${2:?}"; TARGET_SYSTEM="${3:?}"; MODE="${4:-install}"
+    check_mp "$MP"
+    case "$FS" in fat32|ntfs) ;; *) die "非法 Windows 文件系统: $FS" ;; esac
+    case "$TARGET_SYSTEM" in uefi|bios) ;; *) die "非法目标系统: $TARGET_SYSTEM" ;; esac
+    case "$MODE" in install|wtg) ;; *) die "非法 Windows 验证模式: $MODE" ;; esac
+    if [ "$MODE" = "wtg" ]; then
+      [ -s "$MP/Windows/Boot/EFI/bootmgfw.efi" ] || die "缺少 Windows EFI 引导器"
+      [ -s "$MP/Windows/System32/winload.exe" ] || die "缺少 Windows 系统加载器"
+    else
+      [ -s "$MP/bootmgr" ] || die "缺少 bootmgr"
+      if [ "$FS" = "fat32" ]; then
+        compgen -G "$MP/sources/install.swm" >/dev/null || [ -s "$MP/sources/install.wim" ] \
+          || die "缺少 install.swm/install.wim"
+      else
+        [ -s "$MP/sources/install.wim" ] || [ -s "$MP/sources/install.esd" ] \
+          || die "缺少 install.wim/install.esd"
+      fi
+      if [ "$TARGET_SYSTEM" = "uefi" ]; then
+        [ -s "$MP/efi/boot/bootx64.efi" ] || die "缺少 UEFI 引导器"
+      fi
+    fi
+    echo "WINDOWS_FILES_OK fs=$FS target=$TARGET_SYSTEM mode=$MODE"
+    ;;
+
+  verify-mbr)
+    DEV="${1:?缺少设备参数}"
+    check_verify_target "$DEV"
+    SIG=$(od -An -t x1 -j 510 -N 2 "$DEV" 2>/dev/null | tr -d ' \n')
+    [ "$SIG" = "55aa" ] || die "MBR 缺少 55AA 签名"
+    echo "MBR_OK"
+    ;;
+
+  verify-grub)
+    DEV="${1:?}"; BOOTIMG="${2:?}"; COREIMG="${3:?}"
+    check_verify_target "$DEV"
+    [ -s "$BOOTIMG" ] && [ -s "$COREIMG" ] || die "GRUB 校验资产缺失"
+    CORE_SIZE=$(stat -c %s "$COREIMG") || die "无法读取 core.img 大小"
+    if [ "${A7_FLASH_TEST:-}" = "1" ]; then
+      DEV_SIZE=$(stat -c %s "$DEV")
+    else
+      DEV_SIZE=$(blockdev --getsize64 "$DEV")
+    fi
+    [ $((512 + CORE_SIZE)) -le "$DEV_SIZE" ] || die "设备容量小于 GRUB 校验范围"
+    SIG=$(od -An -t x1 -j 510 -N 2 "$DEV" 2>/dev/null | tr -d ' \n')
+    [ "$SIG" = "55aa" ] || die "MBR 缺少 55AA 签名"
+    cmp -n 446 <(dd if="$DEV" bs=1 count=446 status=none) <(dd if="$BOOTIMG" bs=1 count=446 status=none) \
+      || die "GRUB boot.img 前缀校验失败"
+    cmp -n "$CORE_SIZE" <(dd if="$DEV" bs=1 skip=512 count="$CORE_SIZE" status=none) "$COREIMG" \
+      || die "GRUB core.img 校验失败"
+    echo "GRUB_OK coreBytes=$CORE_SIZE"
+    ;;
+
+  write-image)
+    ISO="${1:?缺少镜像参数}"
+    DEV="${2:?缺少设备参数}"
+    check_iso "$ISO"
+    check_device "$DEV"
+    # 先卸载该盘全部挂载分区：挂载中的文件系统可能在 sync 时把
+    # 页缓存写回，覆盖 dd 写入的引导数据（真机潜伏竞态）。
+    for m in $(lsblk -nrno MOUNTPOINT "$DEV" 2>/dev/null); do
+      umount -l "$m" 2>/dev/null || true
+    done
+    SIZE=$(stat -Lc %s "$ISO") || die "无法读取镜像大小"
+    echo "IMAGE_SIZE $SIZE"
+    run_cancellable dd if="$ISO" of="$DEV" bs=4M status=progress conv=fsync iflag=fullblock
+    rc=$?
+    # dd conv=fsync 已保证数据落盘；此处只用定向 sync（sync -f），
+    # 绝不做全局 sync —— 任一无关设备（如用户侧僵死的 U 盘）都会让
+    # 全局 sync 永久阻塞，把整个写入流程拖死。
+    sync -f "$DEV"
+    echo "WRITE_DONE rc=$rc"
+    exit $rc
+    ;;
+
+  verify-hash)
+    DEV="${1:?缺少设备参数}"
+    SIZE="${2:?缺少大小参数}"
+    SKIP_OFFSET="${3:-0}"; SKIP_LENGTH="${4:-0}"
+    check_device "$DEV"
+    case "$SIZE" in ''|*[!0-9]*) die "大小必须为数字" ;; esac
+    case "$SKIP_OFFSET" in ''|*[!0-9]*) die "校验跳过偏移必须为数字" ;; esac
+    case "$SKIP_LENGTH" in ''|*[!0-9]*) die "校验跳过长度必须为数字" ;; esac
+    [ $((SKIP_OFFSET + SKIP_LENGTH)) -le "$SIZE" ] || die "校验跳过区间超出镜像范围"
+    ensure_active
+    HASH=$(hash_file_excluding_cancellable "$DEV" "$SIZE" "$SKIP_OFFSET" "$SKIP_LENGTH")
+    rc=$?
+    if [ "$rc" -eq 130 ]; then
+      echo "CANCELLED"
+      exit 130
+    fi
+    [ "$rc" -eq 0 ] || die "读取设备校验失败"
+    ensure_active
+    echo "$HASH"
+    ;;
+
+  wipe)
+    DEV="${1:?缺少设备参数}"
+    check_device "$DEV"
+    for m in $(lsblk -nrno MOUNTPOINT "$DEV" 2>/dev/null); do
+      umount -l "$m" 2>/dev/null || true
+    done
+    SIZE=$(blockdev --getsize64 "$DEV") || die "无法读取设备容量"
+    echo "DEVICE_SIZE $SIZE"
+    run_cancellable dd if=/dev/zero of="$DEV" bs=4M status=progress conv=fsync iflag=fullblock
+    rc=$?
+    sync -f "$DEV"
+    echo "WIPE_DONE rc=$rc"
+    exit $rc
+    ;;
+
+  badblocks)
+    DEV="${1:?缺少设备参数}"
+    PASSES="${2:?缺少轮数参数}"
+    case "$PASSES" in 1|2|3|4) ;; *) die "轮数必须为 1-4" ;; esac
+    check_device "$DEV"
+    command -v badblocks >/dev/null 2>&1 || die "缺少 badblocks（请安装 e2fsprogs）"
+    for m in $(lsblk -nrno MOUNTPOINT "$DEV" 2>/dev/null); do
+      umount -l "$m" 2>/dev/null || true
+    done
+    # 无需全局 sync：各写入步骤自带 fsync，僵死设备不拖累流程
+    i=0
+    while [ "$i" -lt "$PASSES" ]; do
+      ensure_active
+      i=$((i + 1))
+      echo "BBPASS $i/$PASSES"
+      # 破坏性读写测试：写随机模式 → 读回比对。产出即擦除，等效清零。
+      # badblocks 进度用 \r 刷新（无换行）——先 tr 成换行才能逐行解析；
+      # LC_ALL=C 下为 "Testing with random pattern:  12.34%" 格式。
+      run_cancellable badblocks -sv -b 4096 -w -t random "$DEV" 2>&1 \
+        | tr '\r' '\n' | while IFS= read -r l; do
+          case "$l" in
+            CANCELLED) echo "$l" ;;
+            *[0-9].[0-9][0-9]%*) echo "$l" ;;
+          esac
+        done
+      rc=${PIPESTATUS[0]}
+      [ "$rc" -eq 130 ] && exit 130
+      [ "$rc" -eq 0 ] || die "第 $i/$PASSES 轮坏块检测失败：发现坏块或设备不可写（退出码 $rc）"
+      ensure_active
+    done
+    sync -f "$DEV"
+    echo "BB_DONE rc=0"
+    exit 0
+    ;;
+
+  iso-stage1)
+    DEV="${1:?缺少设备参数}"
+    ensure_active
+    PERSIST_MIB="${2:?缺少持久化分区大小}"
+    LABEL="${3:-A7USB}"
+    QUICK="${4:-1}"
+    SCHEME="${5:-mbr}"
+    FLAVOR="${6:-ubuntu}"
+    SECTOR="${7:-512}"
+    case "$SCHEME" in mbr|gpt) ;; *) die "非法分区方案: $SCHEME" ;; esac
+    case "$FLAVOR" in ubuntu|debian|none) ;; *) die "非法 Live 风味: $FLAVOR" ;; esac
+    case "$SECTOR" in 512|1024|2048|4096) ;; *) die "非法逻辑扇区大小: $SECTOR" ;; esac
+    if [ "$FLAVOR" = debian ]; then PVOL="persistence"; else PVOL="casper-rw"; fi
+    case "$PERSIST_MIB" in ''|*[!0-9]*) die "持久化大小必须为数字（MiB）" ;; esac
+    if [ "$FLAVOR" = "none" ]; then
+      # 手动 ISO 模式：单 FAT32 分区，无持久化分区。
+      [ "$PERSIST_MIB" -eq 0 ] || die "手动 ISO 模式不支持持久化分区"
+    else
+      [ "$PERSIST_MIB" -ge 512 ] && [ "$PERSIST_MIB" -le 131072 ] \
+        || die "持久化大小须在 512-131072 MiB"
+      command -v mkfs.ext4 >/dev/null 2>&1 || die "缺少 mkfs.ext4（请安装 e2fsprogs）"
+    fi
+    [ "${#LABEL}" -le 11 ] || die "卷标不得超过 11 个字符"
+    check_device "$DEV"
+    for m in $(lsblk -nrno MOUNTPOINT "$DEV" 2>/dev/null); do
+      umount -l "$m" 2>/dev/null || true
+    done
+    wipefs -a "$DEV" >/dev/null 2>&1 || true
+    TOTAL=$(blockdev --getsize "$DEV") || die "无法读取设备容量"
+    BASE="${DEV##*/}"
+    if [ "$FLAVOR" = "none" ]; then
+      # 手动 ISO 模式：整盘单 FAT32 分区（GPT 时作 EFI System Partition）。
+      if [ "$SCHEME" = "gpt" ]; then
+        {
+          echo "label: gpt"
+          echo "start=2048, size=$((TOTAL - 34 - 2047)), type=c12a7328-f81f-11d2-ba4b-00a0c93ef93c, name=A7ISO"
+        } | sfdisk -q -w always "$DEV" || die "sfdisk 分区失败"
+      else
+        {
+          echo "label: dos"
+          echo "start=2048, size=$((TOTAL - 2047)), type=0c, bootable"
+        } | sfdisk -q -w always "$DEV" || die "sfdisk 分区失败"
+      fi
+      P1=$(lsblk -nrno NAME,PATH -b "$DEV" | awk -v b="$BASE" '$1 == b"1" || $1 == b"p1" {print $2; exit}')
+      [ -n "${P1:-}" ] && [ -b "$P1" ] || die "主分区节点未出现"
+      sleep 1
+      if [ "$QUICK" != "1" ]; then
+        ensure_active
+        run_cancellable dd if=/dev/zero of="$P1" bs=4M status=none conv=fsync \
+          || die "完全格式化清零失败"
+      fi
+      mkfs_fat32 "$P1" "$LABEL" 8 "$QUICK" "$SECTOR"
+      sync -f "$DEV"
+      echo "ISO_STAGE1_DONE part1=$P1 part2="
+      exit 0
+    fi
+    PSEC=$((PERSIST_MIB * 2048))
+    # MBR 磁盘 + FAT32 LBA 主分区（活动）+ ext4 持久分区（0x83）
+    LAST=$((TOTAL - PSEC - 34))
+    [ "$LAST" -gt 2099200 ] || die "设备容量不足以容纳镜像与持久化分区"
+    if [ "$SCHEME" = "gpt" ]; then
+      # GPT：FAT32 主分区作 EFI System Partition；固件只走 UEFI 路径。
+      {
+        echo "label: gpt"
+        echo "start=2048, size=$((LAST - 2047)), type=c12a7328-f81f-11d2-ba4b-00a0c93ef93c, name=A7ISO"
+        echo "start=$((LAST + 1)), size=$PSEC, type=0fc63daf-8483-4772-8e79-3d69d8477de4, name=$PVOL"
+      } | sfdisk -q -w always "$DEV" || die "sfdisk 分区失败"
+    else
+      {
+        echo "label: dos"
+        echo "start=2048, size=$((LAST - 2047)), type=0c, bootable"
+        echo "start=$((LAST + 1)), size=$PSEC, type=83"
+      } | sfdisk -q -w always "$DEV" || die "sfdisk 分区失败"
+    fi
+    P1=$(lsblk -nrno NAME,PATH -b "$DEV" | awk -v b="$BASE" '$1 == b"1" || $1 == b"p1" {print $2; exit}')
+    P2=$(lsblk -nrno NAME,PATH -b "$DEV" | awk -v b="$BASE" '$1 == b"2" || $1 == b"p2" {print $2; exit}')
+    [ -n "${P1:-}" ] && [ -b "$P1" ] || die "主分区节点未出现"
+    [ -n "${P2:-}" ] && [ -b "$P2" ] || die "持久分区节点未出现"
+    sleep 1
+    if [ "$QUICK" != "1" ]; then
+      ensure_active
+      run_cancellable dd if=/dev/zero of="$P1" bs=4M status=none conv=fsync \
+        || die "完全格式化清零失败"
+    fi
+    mkfs_fat32 "$P1" "$LABEL" 8 "$QUICK" "$SECTOR"
+    ensure_active
+    run_cancellable mkfs.ext4 -q -F -L "$PVOL" "$P2" || die "mkfs.ext4 失败"
+    if [ "$FLAVOR" = debian ]; then
+      # Debian live 启动脚本要求持久卷根下有 persistence.conf。
+      PERS_MP=$(mktemp -d /tmp/a7pers.XXXXXX) || die "无法创建持久分区挂载点"
+      mount "$P2" "$PERS_MP" || die "挂载持久分区失败"
+      printf '/ union\n' > "$PERS_MP/persistence.conf" || die "写入 persistence.conf 失败"
+      sync -f "$PERS_MP"
+      umount "$PERS_MP" || umount -l "$PERS_MP" || true
+      rmdir "$PERS_MP" 2>/dev/null || true
+    fi
+    sync -f "$DEV"
+    echo "ISO_STAGE1_DONE part1=$P1 part2=$P2"
+    ;;
+
+  iso-copy)
+    ISO="${1:?}"; MP="${2:?}"; SEVENZ="${3:?}"; FLAVOR="${4:-ubuntu}"
+    case "$FLAVOR" in ubuntu|debian|none) ;; *) die "非法 Live 风味: $FLAVOR" ;; esac
+    check_mp "$MP"
+    check_iso "$ISO"
+    [ -x "$SEVENZ" ] || die "7zz 不可执行"
+    [ -d "$MP" ] || die "挂载点不存在"
+    # FAT32 单文件上限检查（Ubuntu ISO 内 squashfs 通常 <4GB）。
+    "$SEVENZ" l -slt "$ISO" 2>/dev/null | awk '/^Size = / { if ($3 > 4294967295) { print $3; exit 1 } }' \
+      || die "镜像含超过 4GB 的单文件，FAT32 ISO 模式不可用（请改用 dd 模式）"
+    echo "ISO_COPY_START"
+    run_cancellable "$SEVENZ" x -y -bsp1 -bso0 "$ISO" -o"$MP"
+    rc=$?
+    [ "$rc" -eq 0 ] || { echo "ISO_COPY_DONE rc=$rc"; exit $rc; }
+    # 按风味注入持久化参数：Ubuntu/Mint 找 casper-rw，Debian 找 persistence。
+    # 手动 ISO 模式（none）不注入任何参数，只把 GRUB 配置归一到标准位置，
+    # 让内嵌 core-iso.img 能在 boot/grub/grub.cfg 找到引导菜单。
+    if [ "$FLAVOR" = "none" ]; then
+      if [ ! -f "$MP/boot/grub/grub.cfg" ]; then
+        for alt in "$MP/boot/grub2/grub.cfg" "$MP/EFI/BOOT/grub.cfg" "$MP/efi/boot/grub.cfg"; do
+          [ -f "$alt" ] || continue
+          mkdir -p "$MP/boot/grub" || die "创建 boot/grub 失败"
+          cp "$alt" "$MP/boot/grub/grub.cfg" || die "归一化 GRUB 配置失败"
+          echo "ISO_GRUB_NORMALIZED from=$alt"
+          break
+        done
+      fi
+      [ -f "$MP/boot/grub/grub.cfg" ] \
+        || die "镜像没有 GRUB 配置（boot/grub、boot/grub2、EFI/BOOT），无法建立 BIOS 引导链"
+    else
+      for cfg in "$MP/boot/grub/grub.cfg" "$MP/boot/grub/loopback.cfg"; do
+        [ -f "$cfg" ] || continue
+        if [ "$FLAVOR" = debian ]; then
+          sed -i -E '/^[[:space:]]*(linux|linuxefi|kernel)/ { /boot=live/ { /persistence/! s/$/ persistence/ } }' "$cfg" \
+            || die "grub.cfg 注入 persistence 失败"
+        else
+          sed -i -E '/^[[:space:]]*(linux|linuxefi|kernel)/ { /(boot=casper|file=\/cdrom\/preseed|\/casper\/vmlinuz)/ { /persistent/! s/$/ persistent/ } }' "$cfg" \
+            || die "grub.cfg 注入 persistent 失败"
+        fi
+      done
+      [ -f "$MP/boot/grub/grub.cfg" ] || die "镜像缺少 boot/grub/grub.cfg（无法确认 GRUB 引导链）"
+    fi
+    sync -f "$MP"
+    echo "ISO_COPY_DONE rc=0"
+    ;;
+
+  win-stage1)
+    DEV="${1:?缺少设备参数}"
+    ensure_active
+    MODE="${2:-mbr-uefi}"
+    UEFIIMG="${3:-}"
+    LABEL="${4:-A7USB}"
+    SPC="${5:-8}"          # 每簇扇区数：8=4096B（默认，按 512B 扇区计）
+    QUICK="${6:-1}"        # 1=快速格式化
+    SECTOR="${7:-512}"     # 逻辑扇区字节数：4Kn 盘为 4096
+    case "$MODE" in
+      mbr-uefi|mbr-bios|mbr-bios-only|mbr-ntfs|gpt-uefi|gpt-ntfs) ;;
+      *) die "非法分区模式: $MODE" ;;
+    esac
+    case "$SECTOR" in 512|1024|2048|4096) ;; *) die "非法逻辑扇区大小: $SECTOR" ;; esac
+    check_device "$DEV"
+    # 卸载该盘全部已挂载分区（有的桌面会自动挂载 U 盘）。
+    for m in $(lsblk -nrno MOUNTPOINT "$DEV" 2>/dev/null); do
+      umount -l "$m" 2>/dev/null || true
+    done
+    wipefs -a "$DEV" >/dev/null 2>&1 || true
+
+    # NTFS 路线：主 NTFS 分区 + 盘尾 2MiB 小 FAT（dd 填入微软签名的
+    # uefi-ntfs.img，含 Secure Boot 兼容引导器）。sfdisk 精确控界，
+    # GPT 末尾自动保留备份头区。BIOS 附加 GRUB（win-boot）后同一布局
+    # BIOS/UEFI 双引导 —— 与 Rufus「BIOS or UEFI」组合一致。
+    ntfs_two_partitions() {
+      local LABEL="$1" TYPE1="$2" TYPE2="$3" BOOT1="$4"
+      [ -f "$UEFIIMG" ] || die "缺少 uefi-ntfs.img 引导资产"
+      [ "$(stat -c %s "$UEFIIMG")" -le 1048576 ] || die "uefi-ntfs.img 尺寸异常"
+      local TOTAL TAIL=4096 USABLE N1 S2 N2
+      TOTAL=$(blockdev --getsize "$DEV") || die "无法读取设备容量"
+      case "$LABEL" in
+        gpt) USABLE=$((TOTAL - 34)) ;;   # GPT 备份头 + 分区表区
+        *)   USABLE=$((TOTAL)) ;;
+      esac
+      N1=$((USABLE - TAIL - 2048 + 1))
+      S2=$((USABLE - TAIL + 1))
+      N2=$TAIL
+      {
+        echo "label: $LABEL"
+        echo "start=2048, size=$N1, type=$TYPE1${BOOT1:+, bootable}"
+        echo "start=$S2, size=$N2, type=$TYPE2"
+      } | sfdisk -q -w always "$DEV" || die "sfdisk 分区失败"
+    }
+
+    case "$MODE" in
+      gpt-uefi)
+        # GPT + EFI System 分区（类型 EF00，UEFI 标准识别方式）。
+        parted -s "$DEV" mklabel gpt || die "parted mklabel gpt 失败"
+        parted -s "$DEV" mkpart ESP fat32 1MiB 100% || die "parted mkpart 失败"
+        parted -s "$DEV" set 1 esp on || die "parted set esp 失败"
+        FS=fat32
+        ;;
+      mbr-ntfs)
+        ntfs_two_partitions dos 07 0c ""
+        FS=ntfs
+        ;;
+      mbr-bios)
+        ntfs_two_partitions dos 07 0c "bootable"
+        FS=ntfs
+        ;;
+      mbr-bios-only)
+        # 纯 BIOS 档（Rufus 的 BIOS only）：单个 NTFS 主分区，不写盘尾
+        # UEFI:NTFS 小分区；GRUB 由 win-boot 写 MBR。
+        parted -s "$DEV" mklabel msdos || die "parted mklabel 失败"
+        parted -s "$DEV" mkpart primary ntfs 1MiB 100% || die "parted mkpart 失败"
+        parted -s "$DEV" set 1 boot on || die "parted set boot 失败"
+        FS=ntfs
+        ;;
+      gpt-ntfs)
+        ntfs_two_partitions gpt \
+          ebd0a0a2-b9e5-4433-87c0-1b75ddccfdc4 \
+          c12a7328-f81f-11d2-ba4b-00a0c93ef93c ""
+        FS=ntfs
+        ;;
+      *)
+        # MBR + FAT32 + 活动标记（UEFI 与多数 BIOS 都能识别分区本身）。
+        parted -s "$DEV" mklabel msdos || die "parted mklabel msdos 失败"
+        parted -s "$DEV" mkpart primary fat32 1MiB 100% || die "parted mkpart 失败"
+        parted -s "$DEV" set 1 boot on || die "parted set boot 失败"
+        FS=fat32
+        ;;
+    esac
+
+    BASE="${DEV##*/}"
+    PART=$(first_partition "$DEV")
+    [ -n "${PART:-}" ] || PART="${DEV}1"
+    [ -b "$PART" ] || die "分区节点未出现: $PART"
+    # 等待 udev 创建分区节点与探测。
+    sleep 1
+    case "$FS" in
+      fat32) mkfs_fat32 "$PART" "$LABEL" "$SPC" "$QUICK" "$SECTOR" ;;
+      ntfs)
+        # 盘尾小 FAT：直接 dd uefi-ntfs.img（本身就是完整 FAT 文件系统镜像）。
+        if [ "$MODE" != "mbr-bios-only" ]; then
+          PART2=$(lsblk -nrno NAME,PATH -b "$DEV" | awk -v b="$BASE" '$1 == b"2" || $1 == b"p2" {print $2; exit}')
+          [ -n "${PART2:-}" ] || PART2="${DEV}2"
+          [ -b "$PART2" ] || die "分区节点未出现: $PART2"
+          dd if="$UEFIIMG" of="$PART2" bs=1M conv=fsync status=none || die "uefi-ntfs.img 写入失败"
+        fi
+        CLUSTER_BYTES=$((SPC * SECTOR))
+        # 4Kn 盘显式告诉 mkntfs 扇区大小，否则它按 512 假设，
+        # 生成的 NTFS 引导扇区在老固件/Windows 上会认错几何。
+        NTFS_SECTOR_ARG=""
+        [ "$SECTOR" = "4096" ] && NTFS_SECTOR_ARG="-s 4096"
+        if command -v mkfs.ntfs >/dev/null 2>&1; then
+          if [ "$QUICK" = "1" ]; then
+            # shellcheck disable=SC2086
+            ensure_active
+            run_cancellable mkfs.ntfs -f $NTFS_SECTOR_ARG -c "$CLUSTER_BYTES" -L "$LABEL" "$PART" \
+              || die "mkfs.ntfs 失败（是否缺少 ntfs-3g？）"
+          else
+            # shellcheck disable=SC2086
+            ensure_active
+            run_cancellable mkfs.ntfs $NTFS_SECTOR_ARG -c "$CLUSTER_BYTES" -L "$LABEL" "$PART" \
+              || die "mkfs.ntfs 失败（是否缺少 ntfs-3g？）"
+          fi
+        elif command -v mkntfs >/dev/null 2>&1; then
+          # shellcheck disable=SC2086
+          ensure_active
+          run_cancellable mkntfs $NTFS_SECTOR_ARG -c "$CLUSTER_BYTES" -L "$LABEL" "$PART" \
+            || die "mkntfs 失败"
+        else
+          die "缺少 mkfs.ntfs（请安装 ntfs-3g）"
+        fi
+        ;;
+    esac
+    echo "STAGE1_DONE part=$PART fs=$FS mode=$MODE"
+    ;;
+
+  win-mount)
+    DEV="${1:?缺少设备参数}"
+    check_device "$DEV"
+    PART=$(first_partition "$DEV")
+    [ -n "${PART:-}" ] || PART="${DEV}1"
+    [ -b "$PART" ] || die "分区节点不存在: $PART"
+    MP=$(mktemp -d /mnt/a7usb.XXXXXXXX) || die "无法创建挂载点"
+    # 不指定 -t：mount 按 blkid 自动识别 fat32/ntfs（内核 ntfs3 或 FUSE ntfs-3g）。
+    mount "$PART" "$MP" || { rmdir "$MP" 2>/dev/null; die "挂载失败"; }
+    echo "$MP"
+    ;;
+
+  win-umount)
+    MP="${1:?缺少挂载点参数}"
+    case "$MP" in /mnt/a7usb.*|/media/a7usb.*) ;; *) die "拒绝卸载非 helper 创建的挂载点" ;; esac
+    umount "$MP" || umount -l "$MP" || die "卸载失败"
+    rmdir "$MP" 2>/dev/null || true
+    echo "UMOUNT_DONE"
+    ;;
+
+  win-copy)
+    ISO="${1:?}"; MP="${2:?}"; SEVENZ="${3:?}"; WIMLIB="${4:?}"; TMP="${5:?}"
+    FS="${6:-fat32}"; ESD_CONVERT="${7:-0}"
+    case "$FS" in fat32|ntfs) ;; *) die "非法文件系统参数: $FS" ;; esac
+    case "$ESD_CONVERT" in 0|1) ;; *) die "非法 ESD 转换参数: $ESD_CONVERT" ;; esac
+    check_mp "$MP"
+    check_iso "$ISO"
+    [ -x "$SEVENZ" ] || die "7zz 不可执行"
+    [ -d "$MP" ] || die "挂载点不存在"
+    mkdir -p "$TMP" || die "无法创建临时目录"
+
+    # 1) 复制除 install.wim（及 FAT32 转换模式下的 install.esd）外的全部内容。
+    EXCLUDES=(-x!'sources/install.wim')
+    if [ "$FS" = "fat32" ] && [ "$ESD_CONVERT" = "1" ]; then
+      EXCLUDES+=(-x!'sources/install.esd')
+    fi
+    run_cancellable "$SEVENZ" x -y -bsp1 -bso0 "$ISO" -o"$MP" "${EXCLUDES[@]}"
+    rc=$?
+    [ "$rc" -eq 0 ] || { echo "COPY_DONE rc=$rc"; exit $rc; }
+
+    # 2) install.wim / install.esd：仅当镜像里存在时才处理。
+    WIM_SRC=""
+    ESD_SRC=""
+    P=$(mktemp -d) || die "无法创建临时目录"
+    if "$SEVENZ" l -slt "$ISO" 2>/dev/null | grep -qi 'sources.install\.wim'; then
+      "$SEVENZ" x -y -bso0 -bsp0 "$ISO" -o"$P" 'sources/install.wim' >/dev/null 2>&1 \
+        || die "install.wim 提取失败"
+      [ -f "$P/sources/install.wim" ] && WIM_SRC="$P/sources/install.wim"
+    fi
+    if [ "$FS" = "fat32" ] && [ "$ESD_CONVERT" = "1" ] && \
+       "$SEVENZ" l -slt "$ISO" 2>/dev/null | grep -qi 'sources.install\.esd'; then
+      "$SEVENZ" x -y -bso0 -bsp0 "$ISO" -o"$P" 'sources/install.esd' >/dev/null 2>&1 \
+        || die "install.esd 提取失败"
+      [ -f "$P/sources/install.esd" ] && ESD_SRC="$P/sources/install.esd"
+    fi
+
+    # 3) FAT32 超 4GB → wimlib 拆分为 install.swm（微软官方支持的格式）；
+    #    NTFS 无单文件上限，直接复制。
+    if [ -n "$WIM_SRC" ]; then
+      WSIZE=$(stat -c %s "$WIM_SRC")
+      if [ "$FS" = "ntfs" ]; then
+        cp "$WIM_SRC" "$MP/sources/install.wim" || die "install.wim 复制失败"
+      elif [ "$WSIZE" -gt 3984588800 ] && [ -x "$WIMLIB" ]; then
+        echo "SPLIT_START size=$WSIZE"
+        run_cancellable "$WIMLIB" split "$WIM_SRC" "$MP/sources/install.swm" 3800
+        rc=$?
+        [ "$rc" -eq 0 ] || { echo "SPLIT_DONE rc=$rc"; exit $rc; }
+        rm -f "$MP/sources/install.wim"
+      elif [ "$WSIZE" -gt 4294967295 ]; then
+        die "install.wim 超过 FAT32 上限且 wimlib 不可用"
+      else
+        cp "$WIM_SRC" "$MP/sources/install.wim" || die "install.wim 复制失败"
+      fi
+      rm -rf "$P"
+    fi
+
+    # 3b) install.esd 超限：先 wimlib export 成 WIM，再拆成 install.swm。
+    #     wimlib 不能解密 ESD，export 会真实失败并停止写盘。
+    if [ -n "$ESD_SRC" ]; then
+      ESIZE=$(stat -c %s "$ESD_SRC")
+      if [ "$ESIZE" -gt 3984588800 ]; then
+        echo "ESD_EXPORT_START size=$ESIZE"
+        if [ ! -x "$WIMLIB" ]; then
+          rm -rf "$P"
+          die "install.esd 超限且 wimlib 不可用"
+        fi
+        run_cancellable "$WIMLIB" export "$ESD_SRC" all "$TMP/install.wim" --compress=LZX
+        rc=$?
+        if [ "$rc" -ne 0 ]; then
+          echo "ESD_EXPORT_DONE rc=$rc"
+          rm -rf "$P"
+          exit "$rc"
+        fi
+        run_cancellable "$WIMLIB" split "$TMP/install.wim" "$MP/sources/install.swm" 3800
+        rc=$?
+        echo "ESD_EXPORT_DONE rc=$rc"
+        if [ "$rc" -ne 0 ]; then
+          rm -rf "$P"
+          exit "$rc"
+        fi
+        rm -f "$MP/sources/install.esd" "$TMP/install.wim"
+      else
+        cp "$ESD_SRC" "$MP/sources/install.esd" || die "install.esd 复制失败"
+      fi
+      rm -rf "$P"
+    fi
+    sync -f "$MP"
+    echo "COPY_DONE rc=0"
+    exit 0
+    ;;
+
+  ami-prealloc)
+    ami_prealloc "${1:?}"
+    exit 0
+    ;;
+
+  win-ca2023)
+    ca2023_apply "${1:?}" "${2:?}"
+    exit 0
+    ;;
+
+  win-customize)
+    MP="${1:?}"; WIMLIB="${2:?}"; XMLFILE="${3:?}"; BYPASS="${4:-0}"
+    case "$MP" in /mnt/a7usb.*|/media/a7usb.*) ;; *) die "拒绝写入非 helper 挂载点" ;; esac
+    [ -d "$MP" ] || die "挂载点不存在"
+    [ -x "$WIMLIB" ] || die "wimlib-imagex 不可执行"
+    [ -f "$XMLFILE" ] || die "unattend.xml 不存在"
+    WIM="$MP/sources/boot.wim"
+    [ -f "$WIM" ] || die "镜像缺少 sources/boot.wim，无法定制"
+    echo "CUSTOM_START"
+    # boot.wim 通常含 2 个镜像（WinPE + Setup）；优先注入 Setup 镜像，
+    # 失败则回退镜像 1。与 Rufus 使用 wim_index=2 一致。
+    if ! "$WIMLIB" update "$WIM" 2 --command="add $XMLFILE /Windows/Panther/unattend.xml" >/dev/null 2>&1; then
+      "$WIMLIB" update "$WIM" 1 --command="add $XMLFILE /Windows/Panther/unattend.xml" >/dev/null 2>&1 \
+        || die "unattend.xml 注入 boot.wim 失败"
+    fi
+    if [ "$BYPASS" = "1" ]; then
+      # Rufus 同款：把 appraiserres.dll 备份后替换为 0 字节文件，
+      # 避免 setup.exe 重新释放它做联机硬件检查。
+      APP="$MP/sources/appraiserres.dll"
+      if [ -f "$APP" ]; then
+        mv -f "$APP" "$APP.bak" || die "appraiserres.dll 备份失败"
+      fi
+      : > "$APP" || die "appraiserres.dll 占位失败"
+    fi
+    sync -f "$MP"
+    echo "CUSTOM_DONE rc=0"
+    ;;
+
+  win-grubcfg)
+    MP="${1:?}"
+    check_mp "$MP"
+    mkdir -p "$MP/boot/grub" || die "无法创建 boot/grub"
+    cat > "$MP/boot/grub/grub.cfg" <<'GRUBCFG'
+set timeout=0
+search --no-floppy --file=/bootmgr --set=root
+ntldr /bootmgr
+boot
+GRUBCFG
+    sync -f "$MP"
+    echo "GRUB_CFG_DONE"
+    ;;
+
+  win-boot)
+    DEV="${1:?}"; MP="${2:-}"; BOOTIMG="${3:?}"; COREIMG="${4:?}"
+    check_device "$DEV"
+    if [ -n "$MP" ]; then
+      case "$MP" in /mnt/a7usb.*|/media/a7usb.*) ;; *) die "拒绝写入非 helper 挂载点" ;; esac
+      [ -d "$MP" ] || die "挂载点不存在"
+    fi
+    [ -f "$BOOTIMG" ] || die "boot.img 不存在: $BOOTIMG"
+    [ -f "$COREIMG" ] || die "core.img 不存在: $COREIMG"
+    # boot.img 恰好一个扇区；core.img 必须放进 MBR 后到 1MiB 的空隙
+    # （parted 1MiB 对齐保证空隙 = 2047 扇区 = 1048064 字节）。
+    [ "$(stat -c %s "$BOOTIMG")" -le 512 ] || die "boot.img 尺寸异常（>512 字节）"
+    [ "$(stat -c %s "$COREIMG")" -le 1048064 ] || die "core.img 超过 MBR 空隙容量"
+    if [ -n "$MP" ]; then
+      mkdir -p "$MP/boot/grub" || die "无法创建 boot/grub"
+      cat > "$MP/boot/grub/grub.cfg" <<'GRUBCFG'
+set timeout=0
+search --no-floppy --file=/bootmgr --set=root
+ntldr /bootmgr
+boot
+GRUBCFG
+    fi
+    sync -f "$DEV"
+    # MBR 引导代码（boot.img 前 446 字节代码 + 保留分区表区）与
+    # core.img（位于分区之前，不影响分区内文件系统）。
+    dd if="$BOOTIMG" of="$DEV" bs=512 count=1 conv=notrunc,fsync status=none || die "boot.img 写入失败"
+    dd if="$COREIMG" of="$DEV" bs=512 seek=1 conv=notrunc,fsync status=none || die "core.img 写入失败"
+    sync -f "$DEV"
+    echo "BOOT_DONE"
+    ;;
+
+  msg-mbr)
+    DEV="${1:?}"; BIN="${2:?}"; MSGFILE="${3:?}"
+    check_device "$DEV"
+    [ -f "$BIN" ] || die "提示 MBR 模板不存在"
+    [ "$(stat -c %s "$BIN")" -eq 512 ] || die "提示 MBR 模板尺寸异常"
+    [ -f "$MSGFILE" ] || die "提示文本不存在"
+    [ "$(stat -c %s "$MSGFILE")" -le 4096 ] || die "提示文本超过 4KB（msg.S 固定读 8 扇区）"
+    TMPD=$(mktemp -d /var/tmp/a7msg.XXXXXXXX) || die "无法创建临时目录"
+    dd if="$DEV" of="$TMPD/cur.bin" bs=512 count=1 status=none || { rm -rf "$TMPD"; die "读取当前 MBR 失败"; }
+    cp "$BIN" "$TMPD/mbr.bin"
+    # 模板分区表区（446-509）为空：拼接 sfdisk/parted 已写入的分区表，
+    # 否则 GPT 保护条目 / MBR 分区定义会丢失。
+    dd if="$TMPD/cur.bin" of="$TMPD/mbr.bin" bs=1 skip=446 count=64 seek=446 conv=notrunc status=none \
+      || { rm -rf "$TMPD"; die "分区表拼接失败"; }
+    dd if="$TMPD/mbr.bin" of="$DEV" bs=512 count=1 conv=notrunc,fsync status=none \
+      || { rm -rf "$TMPD"; die "提示 MBR 写入失败"; }
+    # 消息体固定在扇区 34 起（GPT 主头+表之后，msg.S MSG_SECTOR=0x22）。
+    dd if="$MSGFILE" of="$DEV" bs=512 seek=34 conv=notrunc,fsync status=none \
+      || { rm -rf "$TMPD"; die "消息文本写入失败"; }
+    rm -rf "$TMPD"
+    sync -f "$DEV"
+    echo "MSG_DONE"
+    ;;
+
+  freedos)
+    DEV="${1:?}"; BS="${2:?}"; KERNEL="${3:?}"; COMMAND="${4:?}"
+    BOOTIMG="${5:?}"; COREIMG="${6:?}"
+    ensure_active
+    check_device "$DEV"
+    [ -f "$BS" ] || die "FreeDOS 引导扇区不存在"
+    [ "$(stat -c %s "$BS")" -le 4096 ] || die "引导扇区尺寸异常"
+    [ "$(stat -c %s "$COREIMG")" -le 1048064 ] || die "core.img 超过 MBR 空隙容量"
+    [ -f "$KERNEL" ] && [ -f "$COMMAND" ] || die "FreeDOS 文件不完整"
+
+    for m in $(lsblk -nrno MOUNTPOINT "$DEV" 2>/dev/null); do
+      umount -l "$m" 2>/dev/null || true
+    done
+    wipefs -a "$DEV" >/dev/null 2>&1 || true
+    echo "FREEDOS_STEP partition"
+    ensure_active
+    run_cancellable parted -s "$DEV" mklabel msdos || die "parted mklabel 失败"
+    run_cancellable parted -s "$DEV" mkpart primary fat32 1MiB 100% || die "parted mkpart 失败"
+    run_cancellable parted -s "$DEV" set 1 boot on || die "parted set boot 失败"
+    ensure_active
+    PART=$(first_partition "$DEV")
+    [ -n "${PART:-}" ] || PART="${DEV}1"
+    [ -b "$PART" ] || die "分区节点未出现: $PART"
+    sleep 1
+    ensure_active
+    echo "FREEDOS_STEP format"
+    mkfs_fat32 "$PART"
+
+    ensure_active
+    echo "FREEDOS_STEP copy"
+    MP=$(mktemp -d /mnt/a7usb.XXXXXXXX) || die "无法创建挂载点"
+    mount "$PART" "$MP" || { rmdir "$MP"; die "挂载失败"; }
+    cp "$KERNEL" "$MP/KERNEL.SYS" || { umount -l "$MP"; die "KERNEL.SYS 复制失败"; }
+    cp "$COMMAND" "$MP/COMMAND.COM" || { umount -l "$MP"; die "COMMAND.COM 复制失败"; }
+    [ -s "$MP/KERNEL.SYS" ] && [ -s "$MP/COMMAND.COM" ] || { umount -l "$MP"; die "FreeDOS 关键文件校验失败"; }
+    sync -f "$MP"
+    umount "$MP" || umount -l "$MP" || die "卸载失败"
+    rmdir "$MP" 2>/dev/null || true
+
+    ensure_active
+    echo "FREEDOS_STEP bootsector"
+    # mkfs.vfat 生成的 BPB（字节 11-61）描述实际文件系统几何；
+    # ms-sys 的 FreeDOS 引导记录自带旧 BPB —— 用刚格式化的 BPB 覆盖，
+    # 引导代码（FreeDOS boot32lb 系）保持不变。
+    TMPD=$(mktemp -d /var/tmp/a7fd.XXXXXXXX) || die "无法创建临时目录"
+    dd if="$PART" bs=1 skip=11 count=51 of="$TMPD/bpb.bin" status=none || die "BPB 读取失败"
+    cp "$BS" "$TMPD/bs.bin"
+    dd if="$TMPD/bpb.bin" of="$TMPD/bs.bin" bs=1 seek=11 conv=notrunc status=none || die "BPB 修补失败"
+    dd if="$TMPD/bs.bin" of="$PART" bs=512 conv=notrunc,fsync status=none || die "PBR 写入失败"
+    dd if="$TMPD/bs.bin" of="$PART" bs=512 seek=6 conv=notrunc,fsync status=none || die "PBR 备份扇区写入失败"
+    rm -rf "$TMPD"
+
+    ensure_active
+    echo "FREEDOS_STEP grub"
+    dd if="$BOOTIMG" of="$DEV" bs=512 count=1 conv=notrunc,fsync status=none || die "boot.img 写入失败"
+    dd if="$COREIMG" of="$DEV" bs=512 seek=1 conv=notrunc,fsync status=none || die "core.img 写入失败"
+    sync -f "$DEV"
+    ensure_active
+    echo "FREEDOS_DONE rc=0"
+    exit 0
+    ;;
+
+  iso-boot)
+    DEV="${1:?}"; BOOTIMG="${2:?}"; COREIMG="${3:?}"
+    check_device "$DEV"
+    [ -f "$BOOTIMG" ] || die "boot.img 不存在"
+    [ -f "$COREIMG" ] || die "core.img 不存在"
+    [ "$(stat -c %s "$BOOTIMG")" -le 512 ] || die "boot.img 尺寸异常（>512 字节）"
+    [ "$(stat -c %s "$COREIMG")" -le 1048064 ] || die "core.img 超过安全写入上限"
+    # 非混合 ISO 整盘镜像：镜像自带分区表缺失或非引导，写 GRUB（含
+    # iso9660 模块）到 MBR + MBR 后空隙；core 内嵌配置在 ISO9660 里
+    # 搜索 /boot/grub/grub.cfg（绝大多数现代发行版自带）。覆盖镜像
+    # 系统区（前 32KB 未被 ISO 校验），与 isohybrid 同理。
+    dd if="$BOOTIMG" of="$DEV" bs=512 count=1 conv=notrunc,fsync status=none || die "boot.img 写入失败"
+    dd if="$COREIMG" of="$DEV" bs=512 seek=1 conv=notrunc,fsync status=none || die "core.img 写入失败"
+    sync -f "$DEV"
+    echo "BOOT_DONE"
+    ;;
+
+  format-disk)
+    DEV="${1:?}"; FS="${2:?}"; SCHEME="${3:?}"
+    ensure_active
+    LABEL="${4:-A7USB}"; CLUSTER_KIB="${5:-4}"; QUICK="${6:-1}"
+    MKUDFFS="${7:-}"
+    SECTOR="${8:-512}"
+    ALLOW_NBD="${9:-0}"
+    # 先校验参数再碰设备：非法扇区/簇大小不该等到 check_device 才报错。
+    case "$SCHEME" in mbr|gpt|sfd) ;; *) die "非法分区方案: $SCHEME" ;; esac
+    case "$FS" in fat16|fat32|ntfs|exfat|udf|ext2|ext3|ext4) ;; *) die "非法文件系统: $FS" ;; esac
+    case "$CLUSTER_KIB" in 1|2|4|8|16|32|64) ;; *) die "非法簇大小: $CLUSTER_KIB" ;; esac
+    case "$SECTOR" in 512|1024|2048|4096) ;; *) die "非法逻辑扇区大小: $SECTOR" ;; esac
+    case "$ALLOW_NBD" in 0|1) ;; *) die "非法 NBD 授权标记: $ALLOW_NBD" ;; esac
+    check_device "$DEV" "$ALLOW_NBD"
+    [ "${#LABEL}" -le 11 ] || die "卷标不得超过 11 个字符"
+    case "$LABEL" in *[!A-Za-z0-9_-]*) die "卷标只允许字母、数字、下划线与连字符" ;; esac
+    for m in $(lsblk -nrno MOUNTPOINT "$DEV" 2>/dev/null); do
+      umount -l "$m" 2>/dev/null || true
+    done
+    wipefs -a "$DEV" >/dev/null 2>&1 || true
+
+    TARGET="$DEV"
+    if [ "$SCHEME" != "sfd" ]; then
+      ensure_active
+      TOTAL=$(blockdev --getsize "$DEV") || die "无法读取设备容量"
+      if [ "$SCHEME" = "gpt" ]; then
+        { echo "label: gpt"; echo "start=2048, size=$((TOTAL - 2082)), type=ebd0a0a2-b9e5-4433-87c0-1b75ddccfdc4"; } \
+          | sfdisk -q -w always "$DEV" || die "sfdisk 分区失败"
+      else
+        case "$FS" in ext*) PTYPE=83 ;; udf) PTYPE=07 ;; *) PTYPE=0c ;; esac
+        { echo "label: dos"; echo "start=2048, size=$((TOTAL - 2048)), type=$PTYPE, bootable"; } \
+          | sfdisk -q -w always "$DEV" || die "sfdisk 分区失败"
+      fi
+      ensure_active
+      BASE="${DEV##*/}"
+      TARGET=$(first_partition "$DEV")
+      [ -n "${TARGET:-}" ] && [ -b "$TARGET" ] || die "分区节点未出现"
+      sleep 1
+    fi
+
+    SPC=$((CLUSTER_KIB * 1024 / SECTOR))   # 按真实逻辑扇区换算每簇扇区数
+    [ "$SPC" -ge 1 ] || SPC=1
+    CB=$((CLUSTER_KIB * 1024))
+    ensure_active
+    if [ "$QUICK" != "1" ]; then
+      run_cancellable dd if=/dev/zero of="$TARGET" bs=4M status=none conv=fsync \
+        || die "完全格式化清零失败"
+    fi
+    ensure_active
+    case "$FS" in
+      fat16|fat32)
+        command -v mkfs.vfat >/dev/null 2>&1 || die "缺少 mkfs.vfat（dosfstools）"
+        run_cancellable mkfs.vfat -F "${FS#fat}" -S "$SECTOR" -s "$SPC" -n "$LABEL" "$TARGET" \
+          || die "mkfs.vfat 失败" ;;
+      ntfs)
+        command -v mkfs.ntfs >/dev/null 2>&1 || die "缺少 mkfs.ntfs（ntfs-3g）"
+        NTFS_SECTOR_ARG=""
+        [ "$SECTOR" = "4096" ] && NTFS_SECTOR_ARG="-s 4096"
+        if [ "$QUICK" = "1" ]; then
+          # shellcheck disable=SC2086
+          run_cancellable mkfs.ntfs -f $NTFS_SECTOR_ARG -c "$CB" -L "$LABEL" "$TARGET" \
+            || die "mkfs.ntfs 失败"
+        else
+          # shellcheck disable=SC2086
+          run_cancellable mkfs.ntfs $NTFS_SECTOR_ARG -c "$CB" -L "$LABEL" "$TARGET" \
+            || die "mkfs.ntfs 失败"
+        fi ;;
+      udf)
+        # UDF 由随包 mkudffs 创建（udftools，GPL-2.0）；块大小按簇大小映射。
+        if [ -n "$MKUDFFS" ] && [ -x "$MKUDFFS" ]; then
+          MKU="$MKUDFFS"
+        elif command -v mkudffs >/dev/null 2>&1; then
+          MKU=mkudffs
+        else
+          die "缺少 mkudffs（UDF 格式化组件）"
+        fi
+        case "$CLUSTER_KIB" in 1) UB=1024 ;; 2) UB=2048 ;; *) UB=4096 ;; esac
+        run_cancellable "$MKU" -b "$UB" -l "$LABEL" "$TARGET" >/dev/null 2>&1 \
+          || die "mkudffs 失败（UDF 创建失败）" ;;
+      exfat)
+        command -v mkfs.exfat >/dev/null 2>&1 || die "缺少 mkfs.exfat（exfatprogs）"
+        run_cancellable mkfs.exfat -c "$CB" -n "$LABEL" "$TARGET" || die "mkfs.exfat 失败" ;;
+      ext2|ext3|ext4)
+        MKFS="mkfs.$FS"
+        command -v "$MKFS" >/dev/null 2>&1 || die "缺少 $MKFS（e2fsprogs）"
+        # mke2fs 只接受 1024/2048/4096 字节块；其余最近似取值。
+        case "$CLUSTER_KIB" in
+          1) BLK=1024 ;; 2) BLK=2048 ;; *) BLK=4096 ;;
+        esac
+        run_cancellable "$MKFS" -q -F -b "$BLK" -L "$LABEL" "$TARGET" \
+          || die "$MKFS 失败" ;;
+    esac
+    sync -f "$DEV"
+    ensure_active
+    echo "FORMAT_DONE fs=$FS scheme=$SCHEME target=$TARGET"
+    ;;
+
+  # 通用单分区挂载（VHD 内部卷 / 任意分区调试用）
+  mount-one)
+    DEV="${1:?缺少设备参数}"; FST="${2:-ntfs}"; ALLOW_NBD="${3:-0}"
+    case "$ALLOW_NBD" in 0|1) ;; *) die "非法 NBD 授权标记: $ALLOW_NBD" ;; esac
+    check_device "$DEV" "$ALLOW_NBD"
+    case "$FST" in
+      ntfs) MP=$(mktemp -d /mnt/a7usb.vhd.XXXXXXXX) || die "无法创建挂载点"
+            if command -v ntfs-3g >/dev/null 2>&1; then
+              ntfs-3g "$DEV" "$MP" || { rmdir "$MP" 2>/dev/null; die "NTFS 挂载失败"; }
+            else
+              mount -t ntfs3 "$DEV" "$MP" 2>/dev/null || mount -t ntfs "$DEV" "$MP" \
+                || { rmdir "$MP" 2>/dev/null; die "NTFS 挂载失败"; }
+            fi ;;
+      vfat) MP=$(mktemp -d /mnt/a7usb.vhd.XXXXXXXX) || die "无法创建挂载点"
+            mount -t vfat "$DEV" "$MP" || { rmdir "$MP" 2>/dev/null; die "vfat 挂载失败"; } ;;
+      ext4) MP=$(mktemp -d /mnt/a7usb.vhd.XXXXXXXX) || die "无法创建挂载点"
+            mount -t ext4 "$DEV" "$MP" || { rmdir "$MP" 2>/dev/null; die "ext4 挂载失败"; } ;;
+      *) die "不支持的挂载类型: $FST" ;;
+    esac
+    echo "MP=$MP"
+    ;;
+
+  umount-one)
+    MP="${1:?缺少挂载点}"
+    case "$MP" in
+      /mnt/a7usb.*|/media/a7usb.*)
+        umount "$MP" 2>/dev/null || umount -l "$MP" 2>/dev/null || true
+        rmdir "$MP" 2>/dev/null || true ;;
+      *) die "拒绝卸载非 helper 挂载点" ;;
+    esac
+    echo "UMOUNT_DONE"
+    ;;
+
+  # 顺序写读测速：写到已挂载分区，读用 O_DIRECT 绕过 page cache
+  benchmark)
+    MP="${1:?缺少挂载点}"; SIZE_MIB="${2:-256}"
+    case "$MP" in /mnt/a7usb.*|/media/a7usb.*|/run/media/*) ;; *) die "拒绝写入非挂载点路径" ;; esac
+    case "$SIZE_MIB" in ''|*[!0-9]*) die "大小必须为数字（MiB）" ;; esac
+    [ "$SIZE_MIB" -ge 16 ] || die "至少 16 MiB 才能测出有效速度"
+    F="$MP/a7-bench-$$.tmp"
+    N=$((SIZE_MIB * 1024 * 1024))
+    echo "BENCH_START sizeMiB=$SIZE_MIB"
+    # 写：4 MiB 块 + fsync，避免缓存假象
+    T0=$(date +%s%N)
+    dd if=/dev/zero of="$F" bs=4M count="$SIZE_MIB" conv=fsync status=none \
+      || { rm -f "$F"; die "写入测试文件失败（分区空间不足？）"; }
+    T1=$(date +%s%N)
+    sync -f "$MP"
+    WMS=$(( (T1 - T0) / 1000000 ))
+    [ "$WMS" -le 0 ] && WMS=1
+    WMBPS=$(( (SIZE_MIB * 1000) / WMS ))
+    # 读：O_DIRECT 绕过 page cache（否则读到的是内存速度）
+    T2=$(date +%s%N)
+    if ! dd if="$F" of=/dev/null bs=4M iflag=direct status=none 2>/dev/null; then
+      # 某些文件系统/块大小不支持 O_DIRECT，退回普通读（结果偏乐观）
+      dd if="$F" of=/dev/null bs=4M status=none
+    fi
+    T3=$(date +%s%N)
+    RMS=$(( (T3 - T2) / 1000000 ))
+    [ "$RMS" -le 0 ] && RMS=1
+    RMBPS=$(( (SIZE_MIB * 1000) / RMS ))
+    rm -f "$F"
+    echo "BENCH_DONE writeMBps=$WMBPS readMBps=$RMBPS sizeMiB=$SIZE_MIB"
+    ;;
+
+  # 真实容量验证（扩容盘 / 假容量 U 盘检测）
+  #
+  # 原理：把整个设备写成 0xAA 模式，再读回统计非 0xAA 的字节数。
+  # 扩容盘（标 128G 实 8G）在超出真实容量后，控制器会静默丢弃写入，
+  # 读回得到 0x00 或旧数据 → 异常字节数巨大，立刻暴露。
+  # 顺带等价于一次全盘写坏块检测（任何写不进去的块都会被发现）。
+  verify-cap)
+    DEV="${1:?缺少设备参数}"
+    check_device "$DEV"
+    SIZE=$(blockdev --getsize64 "$DEV") || die "无法读取设备容量"
+    [ "$SIZE" -ge 1048576 ] || die "设备容量过小"
+    echo "CAP_START deviceSize=$SIZE"
+    # 写：0x00 → tr 成 0xAA（顺序写，比 badblocks 的逐块 seek 快得多）
+    run_cancellable sh -c "dd if=/dev/zero bs=4M 2>/dev/null | tr '\\000' '\\252' | dd of='$DEV' bs=4M conv=fsync status=none"
+    wrc=$?
+    [ "$wrc" -eq 0 ] || { echo "CAP_DONE rc=$wrc badBytes=-1"; exit $wrc; }
+    sync -f "$DEV"
+    echo "CAP_WRITTEN size=$SIZE"
+    # 读回：O_DIRECT 绕缓存，统计非 0xAA 字节
+    BAD=$(dd if="$DEV" bs=4M iflag=direct 2>/dev/null \
+      | tr -d '\252' | wc -c) \
+      || BAD=$(dd if="$DEV" bs=4M 2>/dev/null | tr -d '\252' | wc -c)
+    BAD=$(echo "$BAD" | tr -d ' \n')
+    case "$BAD" in ''|*[!0-9]*) BAD=-1 ;; esac
+    echo "CAP_DONE rc=0 badBytes=$BAD deviceSize=$SIZE"
+    ;;
+
+  # ── Windows To Go：双分区（FAT32 ESP + NTFS）─────────────────────────
+  wtg-stage1)
+    DEV="${1:?缺少设备参数}"
+    ensure_active
+    ESP_MIB="${2:-300}"
+    SCHEME="${3:-gpt}"
+    check_device "$DEV"
+    case "$SCHEME" in gpt|mbr) ;; *) die "非法分区方案: $SCHEME" ;; esac
+    case "$ESP_MIB" in ''|*[!0-9]*) die "ESP 大小必须为数字（MiB）" ;; esac
+    [ "$ESP_MIB" -ge 100 ] || die "ESP 至少 100 MiB"
+    for m in $(lsblk -nrno MOUNTPOINT "$DEV" 2>/dev/null); do
+      umount -l "$m" 2>/dev/null || true
+    done
+    wipefs -a "$DEV" >/dev/null 2>&1 || true
+    TOTAL=$(blockdev --getsize "$DEV") || die "无法读取设备容量"
+    ESP_SEC=$((ESP_MIB * 2048))          # 512B 扇区
+    [ "$TOTAL" -gt $((ESP_SEC + 4096)) ] || die "设备容量不足（需要 > $((ESP_MIB + 2)) MiB）"
+    if [ "$SCHEME" = "gpt" ]; then
+      # GPT：分区1 = ESP（EF00），分区2 = Microsoft 基本数据（NTFS）
+      sfdisk -q -w always "$DEV" >/dev/null 2>&1 <<SF
+label: gpt
+start=2048, size=$ESP_SEC, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B, name="A7ESP"
+start=$((2048 + ESP_SEC)), type=EBD0A0A2-B9E5-4433-87C0-1B75DDCCFDC4, name="A7WTG"
+SF
+      [ $? -eq 0 ] || die "sfdisk GPT 分区失败"
+    else
+      # MBR：0x0C (FAT32 LBA, 活动) + 0x07 (NTFS)
+      sfdisk -q -w always "$DEV" >/dev/null 2>&1 <<SF
+label: dos
+start=2048, size=$ESP_SEC, type=0c, bootable
+start=$((2048 + ESP_SEC)), type=07
+SF
+      [ $? -eq 0 ] || die "sfdisk MBR 分区失败"
+    fi
+    BASE="${DEV##*/}"
+    P1=$(lsblk -nrno NAME,PATH -b "$DEV" | awk -v b="$BASE" '$1 == b"1" || $1 == b"p1" {print $2; exit}')
+    P2=$(lsblk -nrno NAME,PATH -b "$DEV" | awk -v b="$BASE" '$1 == b"2" || $1 == b"p2" {print $2; exit}')
+    [ -n "${P1:-}" ] && [ -b "$P1" ] || die "ESP 分区节点未出现"
+    [ -n "${P2:-}" ] && [ -b "$P2" ] || die "NTFS 分区节点未出现"
+    sleep 1
+    mkfs_fat32 "$P1" "A7ESP" 8 1
+    command -v mkfs.ntfs >/dev/null 2>&1 \
+      || die "缺少 mkfs.ntfs（请安装 ntfs-3g）"
+    ensure_active
+    run_cancellable mkfs.ntfs -f -L A7WTG "$P2" >/dev/null 2>&1 || die "mkfs.ntfs 失败"
+    ensure_active
+    # 分区 GUID（GPT）/ 磁盘签名（MBR）供 BCD 引用
+    if [ "$SCHEME" = "gpt" ]; then
+      PGUID=$(sfdisk --part-uuid "$DEV" 2 2>/dev/null | tr -d ' \n')
+    else
+      PGUID=$(sfdisk --disk-id "$DEV" 2>/dev/null | tr -d ' \n')
+    fi
+    sync -f "$DEV"
+    echo "WTG_STAGE1_DONE esp=$P1 ntfs=$P2 esp_mp_hint=$ESP_MIB guid=$PGUID scheme=$SCHEME"
+    ;;
+
+  # 挂载 WTG 两分区（输出两行，供调用方解析）
+  wtg-mount)
+    DEV="${1:?缺少设备参数}"
+    check_device "$DEV"
+    BASE="${DEV##*/}"
+    P1=$(lsblk -nrno NAME,PATH -b "$DEV" | awk -v b="$BASE" '$1 == b"1" || $1 == b"p1" {print $2; exit}')
+    P2=$(lsblk -nrno NAME,PATH -b "$DEV" | awk -v b="$BASE" '$1 == b"2" || $1 == b"p2" {print $2; exit}')
+    [ -b "${P1:-}" ] && [ -b "${P2:-}" ] || die "分区节点不存在"
+    MP1=$(mktemp -d /mnt/a7usb.esp.XXXXXXXX) || die "无法创建 ESP 挂载点"
+    MP2=$(mktemp -d /mnt/a7usb.ntfs.XXXXXXXX) || die "无法创建 NTFS 挂载点"
+    mount -t vfat "$P1" "$MP1" || { rmdir "$MP1" "$MP2" 2>/dev/null; die "ESP 挂载失败"; }
+    if command -v ntfs-3g >/dev/null 2>&1; then
+      ntfs-3g "$P2" "$MP2" || { umount -l "$MP1"; rmdir "$MP1" "$MP2" 2>/dev/null; die "NTFS 挂载失败（ntfs-3g）"; }
+    else
+      mount -t ntfs3 "$P2" "$MP2" || mount -t ntfs "$P2" "$MP2" \
+        || { umount -l "$MP1"; rmdir "$MP1" "$MP2" 2>/dev/null; die "NTFS 挂载失败"; }
+    fi
+    echo "ESP_MP=$MP1"
+    echo "NTFS_MP=$MP2"
+    ;;
+
+  # wimlib apply（可取消 + 进度行透传）
+  # 读取 WIM/ESD 内建 XML 清单，供 UI 枚举 edition（不修改任何文件）。
+  wim-info)
+    WIMFILE="${1:?}"; WIMLIB="${2:?}"
+    [ -f "$WIMFILE" ] || die "WIM 文件不存在"
+    [ -x "$WIMLIB" ] || die "wimlib 不可执行"
+    echo "WIM_INFO_START"
+    "$WIMLIB" info "$WIMFILE" --xml
+    rc=$?
+    echo "WIM_INFO_DONE rc=$rc"
+    exit "$rc"
+    ;;
+
+  wtg-apply)
+    WIM="${1:?}"; IDX="${2:?}"; MP="${3:?}"; WIMLIB="${4:?}"
+    case "$MP" in /mnt/a7usb.*|/media/a7usb.*) ;; *) die "拒绝写入非 helper 挂载点" ;; esac
+    [ -f "$WIM" ] || die "WIM 不存在: $WIM"
+    [ -x "$WIMLIB" ] || die "wimlib-imagex 不可执行"
+    case "$IDX" in ''|*[!0-9]*) die "镜像索引必须为数字" ;; esac
+    echo "APPLY_START index=$IDX"
+    # --no-acls/--no-attributes：U 盘 FAT/NTFS 上无意义且拖慢；保留 unix-data 关闭。
+    run_cancellable "$WIMLIB" apply "$WIM" "$IDX" "$MP" --no-acls
+    rc=$?
+    echo "APPLY_DONE rc=$rc"
+    exit $rc
+    ;;
+
+  # 复制 EFI 引导文件：NTFS 侧 \Windows\Boot\EFI\ → ESP 侧 \EFI\Microsoft\Boot\
+  wtg-boot)
+    ESP_MP="${1:?}"; NTFS_MP="${2:?}"
+    case "$ESP_MP" in /mnt/a7usb.*|/media/a7usb.*) ;; *) die "拒绝写入非 helper 挂载点" ;; esac
+    case "$NTFS_MP" in /mnt/a7usb.*|/media/a7usb.*) ;; *) die "拒绝读取非 helper 挂载点" ;; esac
+    SRC="$NTFS_MP/Windows/Boot/EFI"
+    [ -d "$SRC" ] || die "系统缺少 \\Windows\\Boot\\EFI（apply 未完成？）"
+    DST="$ESP_MP/EFI/Microsoft/Boot"
+    mkdir -p "$DST" "$ESP_MP/EFI/Boot" || die "无法创建 ESP 目录"
+    cp -f "$SRC"/*.efi "$DST"/ 2>/dev/null || die "复制引导文件失败"
+    # BCD 由调用方从 ISO 模板复制后再改；这里只保证 bootmgfw 在标准路径
+    [ -f "$DST/bootmgfw.efi" ] || cp -f "$SRC/bootmgfw.efi" "$DST"/ || die "缺少 bootmgfw.efi"
+    # UEFI 默认回退路径 \EFI\Boot\bootx64.efi（部分固件只认这个）
+    cp -f "$SRC/bootmgfw.efi" "$ESP_MP/EFI/Boot/bootx64.efi" || die "复制 bootx64.efi 失败"
+    # 字体与语言资源（BCD 界面需要，缺失会显示乱码方块）
+    for d in Fonts Resources; do
+      [ -d "$SRC/$d" ] && cp -rf "$SRC/$d" "$DST"/ 2>/dev/null || true
+    done
+    echo "BOOT_DONE dst=$DST"
+    ;;
+
+  # BCD 改写入：把 {default} 的 device/osdevice 换成 NTFS 分区、path 换成 winload.efi
+  wtg-bcd)
+    ESP_MP="${1:?}"; HIVEXSH="${2:?}"; DEVHEX="${3:?}"; OSHEX="${4:?}"; DEFGUID="${5:-}"
+    case "$ESP_MP" in /mnt/a7usb.*|/media/a7usb.*) ;; *) die "拒绝写入非 helper 挂载点" ;; esac
+    [ -x "$HIVEXSH" ] || die "hivexsh 不可执行"
+    BCD="$ESP_MP/EFI/Microsoft/Boot/BCD"
+    [ -f "$BCD" ] || die "ESP 上没有 BCD 模板（应从安装介质复制）"
+    # 转成小写、去掉 0x 前缀
+    DEVHEX=$(echo "$DEVHEX" | tr -d ' :' | tr 'A-F' 'a-f')
+    OSHEX=$(echo "$OSHEX" | tr -d ' :' | tr 'A-F' 'a-f')
+    case "$DEVHEX" in ''|*[!0-9a-f]*) die "device hex 非法" ;; esac
+    case "$OSHEX" in ''|*[!0-9a-f]*) die "osdevice hex 非法" ;; esac
+    # 备份，便于失败重试时回到原始模板
+    cp -f "$BCD" "$BCD.a7orig" || die "BCD 备份失败"
+    echo "BCD_START"
+
+    # default 对象 GUID：优先用参数；否则读 bootmgr 的 default 元素（23000003）
+    BOOTMGR_GUID="{9dea862c-5cdd-4e70-acc1-f32b344d4795}"
+    if [ -z "$DEFGUID" ]; then
+      DEFGUID=$(printf 'cd \\Objects\\%s\\Elements\nquit\n' "$BOOTMGR_GUID" \
+        | "$HIVEXSH" "$BCD" 2>/dev/null | grep -A2 '23000003' | tail -1 | tr -d '"')
+      DEFGUID=$(echo "$DEFGUID" | tr -d ' \n')
+    fi
+    [ -n "$DEFGUID" ] || die "无法确定 {default} 对象 GUID"
+
+    # hivexsh 脚本：setval 为交互式，逐条喂入
+    # hex:1 = REG_SZ, hex:3 = REG_BINARY
+    {
+      echo "cd \\Objects\\$DEFGUID\\Elements"
+      # ApplicationDevice / OSDevice = 分区描述符
+      printf 'setval 1\n21000001\nhex:3:%s\n' "$DEVHEX"
+      printf 'setval 1\n21000002\nhex:3:%s\n' "$OSHEX"
+      # ApplicationPath = \Windows\system32\winload.efi（UTF-16LE 由 hivex 生成）
+      printf 'setval 1\n12000002\nstring:\\Windows\\system32\\winload.efi\n'
+      # SystemRoot = \Windows
+      printf 'setval 1\n22000002\nstring:\\Windows\n'
+      echo "commit"
+      echo "quit"
+    } | "$HIVEXSH" -w "$BCD" > /tmp/a7bcd.log 2>&1
+    rc=$?
+    if [ $rc -ne 0 ] || grep -qi "error\|invalid" /tmp/a7bcd.log; then
+      echo "BCD_LOG:"
+      tail -20 /tmp/a7bcd.log
+      cp -f "$BCD.a7orig" "$BCD"
+      die "BCD 写入失败（已回滚模板）"
+    fi
+    sync -f "$ESP_MP"
+    echo "BCD_DONE default=$DEFGUID"
+    ;;
+
+  # 卸载 WTG 两分区
+  wtg-umount)
+    MP1="${1:-}"; MP2="${2:-}"
+    for mp in "$MP2" "$MP1"; do
+      [ -n "$mp" ] || continue
+      case "$mp" in
+        /mnt/a7usb.*|/media/a7usb.*)
+          umount "$mp" 2>/dev/null || umount -l "$mp" 2>/dev/null || true
+          rmdir "$mp" 2>/dev/null || true ;;
+      esac
+    done
+    echo "WTG_UMOUNT_DONE"
+    ;;
+
+  # ── VHD / VHDX（Native Boot）───────────────────────────────────────────
+  vhd-create)
+    PATH_OUT="${1:?缺少输出路径}"; SIZE_MIB="${2:?缺少大小}"; FMT="${3:-vhdx}"
+    case "$SIZE_MIB" in ''|*[!0-9]*) die "大小必须为数字（MiB）" ;; esac
+    [ "$SIZE_MIB" -ge 8192 ] || die "虚拟磁盘至少 8 GiB（Windows 需求）"
+    case "$FMT" in vhdx|vhd) ;; *) die "格式仅支持 vhdx / vhd" ;; esac
+    command -v qemu-img >/dev/null 2>&1 || die "缺少 qemu-img（请安装 qemu-img）"
+    # 固定大小（preallocated）：U 盘上动态分配易碎片化且性能更差
+    qemu-img create -f "$FMT" "$PATH_OUT" "${SIZE_MIB}M" >/dev/null 2>&1 \
+      || die "qemu-img 创建失败"
+    echo "VHD_CREATED path=$PATH_OUT sizeMiB=$SIZE_MIB fmt=$FMT"
+    ;;
+
+  vhd-attach)
+    VPATH="${1:?缺少 VHD 路径}"
+    [ -f "$VPATH" ] || die "VHD 不存在"
+    command -v qemu-nbd >/dev/null 2>&1 || die "缺少 qemu-nbd（请安装 qemu-nbd）"
+    NBD=""
+    for i in 0 1 2 3 4 5 6 7; do
+      [ -e "/dev/nbd$i" ] && { NBD="/dev/nbd$i"; break; }
+    done
+    [ -n "$NBD" ] || { modprobe nbd max_part=16 2>/dev/null; [ -e /dev/nbd0 ] && NBD=/dev/nbd0; }
+    [ -n "$NBD" ] || die "无可用的 /dev/nbd 设备（需 modprobe nbd）"
+    qemu-nbd --connect="$NBD" --format=vhdx "$VPATH" 2>/dev/null \
+      || qemu-nbd --connect="$NBD" "$VPATH" || die "qemu-nbd 连接失败"
+    sleep 1
+    echo "NBD_DEV=$NBD"
+    ;;
+
+  vhd-detach)
+    NBD="${1:?缺少 nbd 设备}"
+    case "$NBD" in /dev/nbd*) ;; *) die "非法 nbd 设备" ;; esac
+    qemu-nbd --disconnect "$NBD" >/dev/null 2>&1 || true
+    echo "VHD_DETACHED $NBD"
+    ;;
+
+  win-cleanup)
+    MP="${1:-}"; TMP="${2:-}"
+    [ -n "$MP" ] && case "$MP" in /mnt/a7usb.*|/media/a7usb.*) umount -l "$MP" 2>/dev/null; rmdir "$MP" 2>/dev/null ;; esac
+    [ -n "$TMP" ] && rm -rf "$TMP" 2>/dev/null
+    echo "CLEANUP_DONE"
+    ;;
+
+  *)
+    # ── 测试通道（生产环境不可用）─────────────────────────────────
+    # pkexec 运行时会清空环境变量，A7_FLASH_TEST 自然消失；
+    # 仅测试进程直接运行 helper 时才可进入。
+    if [ "${A7_FLASH_TEST:-}" = "1" ] && [ "$cmd" = "test-sync-command" ]; then
+      sleep 5
+      echo "SYNC_DONE"
+      exit 0
+    fi
+    if [ "${A7_FLASH_TEST:-}" = "1" ] && [ "$cmd" = "test-device-policy" ]; then
+      check_device_path "${1:?}" "${2:-0}"
+      echo "DEVICE_ALLOWED"
+      exit 0
+    fi
+    if [ "${A7_FLASH_TEST:-}" = "1" ] && [ "$cmd" = "test-device-identity" ]; then
+      DEV="${1:?}"
+      check_device_path "$DEV"
+      check_device_identity "$DEV"
+      echo "IDENTITY_OK"
+      exit 0
+    fi
+    if [ "${A7_FLASH_TEST:-}" = "1" ] && [ "$cmd" = "test-first-partition" ]; then
+      DEV="${1:?}"
+      check_device_path "$DEV"
+      first_partition "$DEV"
+      exit 0
+    fi
+    if [ "${A7_FLASH_TEST:-}" = "1" ] && [ "$cmd" = "test-write" ]; then
+      ISO="${1:?}"; OUT="${2:?}"
+      check_iso "$ISO"
+      case "$OUT" in
+        /tmp/*|/var/tmp/*) [ -f "$OUT" ] || [ -w "$(dirname "$OUT")" ] || die "输出不可写" ;;
+        *) die "test-write 输出必须位于 /tmp 或 /var/tmp" ;;
+      esac
+      SIZE=$(stat -Lc %s "$ISO")
+      echo "IMAGE_SIZE $SIZE"
+      run_cancellable dd if="$ISO" of="$OUT" bs=4M status=progress conv=fsync,notrunc iflag=fullblock
+      rc=$?
+      sync -f "$OUT"
+      echo "WRITE_DONE rc=$rc"
+      exit $rc
+    fi
+    if [ "${A7_FLASH_TEST:-}" = "1" ] && [ "$cmd" = "test-hash" ]; then
+      F="${1:?}"; SIZE="${2:?}"; SKIP_OFFSET="${3:-0}"; SKIP_LENGTH="${4:-0}"
+      case "$F" in /tmp/*|/var/tmp/*) ;; *) die "test-hash 只允许 /tmp|/var/tmp" ;; esac
+      case "$SIZE" in ''|*[!0-9]*) die "大小必须为数字" ;; esac
+      case "$SKIP_OFFSET" in ''|*[!0-9]*) die "校验跳过偏移必须为数字" ;; esac
+      case "$SKIP_LENGTH" in ''|*[!0-9]*) die "校验跳过长度必须为数字" ;; esac
+      [ $((SKIP_OFFSET + SKIP_LENGTH)) -le "$SIZE" ] || die "校验跳过区间超出文件范围"
+      ensure_active
+      HASH=$(hash_file_excluding_cancellable "$F" "$SIZE" "$SKIP_OFFSET" "$SKIP_LENGTH")
+      rc=$?
+      if [ "$rc" -eq 130 ]; then
+        echo "CANCELLED"
+        exit 130
+      fi
+      [ "$rc" -eq 0 ] || die "读取文件校验失败"
+      echo "$HASH"
+      exit 0
+    fi
+    echo "未知子命令: $cmd" >&2
+    exit 64
+    ;;
+esac

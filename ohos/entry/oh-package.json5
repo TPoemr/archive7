@@ -1,0 +1,11 @@
+{
+  "name": "entry",
+  "version": "7.6.9",
+  "description": "ARCHIVE 7 鸿蒙主模块",
+  "main": "",
+  "author": "",
+  "license": "",
+  "dependencies": {
+    "@ohos/flutter_ohos": "har/flutter.har"
+  }
+}

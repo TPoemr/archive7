@@ -1,0 +1,20 @@
+{
+  "string": [
+    {
+      "name": "EntryAbility_desc",
+      "value": "跨平台归档工作台"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "ARCHIVE 7"
+    },
+    {
+      "name": "module_desc",
+      "value": "ARCHIVE 7 鸿蒙主模块"
+    },
+    {
+      "name": "reason_permission_storage",
+      "value": "需要读写用户选择的归档文件以完成压缩与解压"
+    }
+  ]
+}

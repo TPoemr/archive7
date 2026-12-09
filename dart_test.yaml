@@ -1,0 +1,13 @@
+# `flutter test` / `dart test` 的标签定义。
+#
+# 用途：把「依赖真实操作系统能力」的测试与「纯逻辑」测试分开。
+# CI 中主门禁只跑纯逻辑集（必须全绿），环境依赖集单独跑且不阻断构建，
+# 因为它们需要 ACL / xattr / FUSE / 特权 / 可设置文件时间戳等，
+# 在受限容器（无 /dev/fuse、setfacl 被禁）与部分 CI runner 上不可用。
+#
+# 本地真实桌面环境建议两者都跑：
+#   flutter test --exclude-tags=environment   # 纯逻辑
+#   flutter test --tags=environment           # 环境依赖
+tags:
+  environment:
+    skip: false

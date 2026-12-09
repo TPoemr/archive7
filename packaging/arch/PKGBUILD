@@ -1,0 +1,47 @@
+pkgname=archive7
+pkgver=7.14.0
+pkgrel=82
+pkgdesc='基于 7-Zip 的跨平台归档工作台'
+arch=('x86_64')
+url='https://github.com/TPoemr/archive7'
+license=('custom')
+depends=('gtk3' 'glibc' 'zlib' 'zstd' 'gcc-libs' 'ffmpeg' 'poppler' 'libepoxy' 'fuse2' 'libzip' 'dosfstools' 'exfatprogs' 'polkit')
+optdepends=(
+  '7zip: 归档压缩、解压与完整性校验后端'
+  'rar: RAR 创建与编辑后端（7-Zip 本身不能写 RAR）'
+  'ghostscript: PDF/A-2b 保存表示生成'
+  'libreoffice-fresh: Office 保存与访问表示转换'
+  'clamav: 入库病毒库扫描（缺省时明确标记为未扫描）'
+  'verapdf: PDF/A 独立符合性验证',
+  'sane: 扫描仪采集（scanimage）',
+  'libxml2: EAD/METS/PREMIS XSD 形式化校验（xmllint）'
+)
+options=('!strip')
+
+_repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+_bundle_dir="${A7_BUNDLE_DIR:-$_repo_root/build/linux/x64/release/bundle}"
+_desktop_file="${A7_DESKTOP_FILE:-$_repo_root/packaging/arch/archive7.desktop}"
+
+package() {
+  if [[ ! -x "$_bundle_dir/archive7" ]]; then
+    error 'Linux release bundle not found; run flutter build linux --release first'
+  fi
+
+  install -d "$pkgdir/usr/lib/archive7"
+  install -d "$pkgdir/usr/bin"
+  install -d "$pkgdir/usr/share/applications"
+  install -d "$pkgdir/usr/share/icons/hicolor/256x256/apps"
+  install -d "$pkgdir/usr/share/polkit-1/actions"
+  install -m644 "$_repo_root/packaging/polkit/com.archive7.usbflash.policy" \
+    "$pkgdir/usr/share/polkit-1/actions/"
+
+  # 不用 `cp -a`：受限环境拒绝为副本恢复时间戳（「不允许的操作」）；
+  # 文件属性已由 bundle 决定，这里只需内容与目录结构。
+  cp -r "$_bundle_dir/." "$pkgdir/usr/lib/archive7/"
+  find "$pkgdir/usr/lib/archive7/lib" -maxdepth 1 -type f \
+    -name '*.so*' -exec chmod 755 {} +
+  ln -s /usr/lib/archive7/archive7 "$pkgdir/usr/bin/archive7"
+  install -m644 "$_desktop_file" "$pkgdir/usr/share/applications/archive7.desktop"
+  install -m644 "$_bundle_dir/resources/archive7.png" \
+    "$pkgdir/usr/share/icons/hicolor/256x256/apps/archive7.png"
+}

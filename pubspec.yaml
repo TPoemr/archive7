@@ -1,0 +1,48 @@
+name: archive7
+description: "ARCHIVE 7 — 基于 7-Zip 的跨平台归档工作台（Linux / Windows / HarmonyOS PC·手机·平板）"
+publish_to: 'none'
+version: 7.14.0+95
+
+environment:
+  sdk: ^3.5.4
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_localizations:
+    sdk: flutter
+  provider: ^6.1.2
+  path: ^1.9.0
+  path_provider: ^2.1.4
+  ffi: ^2.1.3
+  win32: ^5.10.1
+  flutter_svg: ^2.0.10+1
+  file_selector: ^1.0.3
+  desktop_drop: ^0.8.4
+  http: ^1.2.2
+  flutter_secure_storage: ^9.2.4
+  crypto: ^3.0.8
+  cryptography: ^2.7.0
+  xml: ^6.5.0
+  media_kit: ^1.2.6
+  media_kit_video: ^2.0.1
+  media_kit_libs_linux: ^1.2.1
+  media_kit_libs_windows_video: ^1.0.11
+  sqlite3: ^2.9.4
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^4.0.0
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/
+    - assets/icons/
+    - assets/schemas/ead-2002.xsd
+    - assets/schemas/mets-1.12.1.xsd
+    - assets/schemas/premis-v2.0.xsd
+    - assets/schemas/xlink.xsd
+    - assets/schemas/xml.xsd
+    - assets/schemas/SOURCES.json

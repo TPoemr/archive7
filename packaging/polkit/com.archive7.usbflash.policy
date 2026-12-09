@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC
+  "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+  "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <!-- ARCHIVE 7 USB 启动盘写入 helper 的提权动作定义。
+       安装本文件后，pkexec 弹出的认证框将显示专属描述而非通用文案。 -->
+  <action id="com.archive7.usbflash">
+    <description>Run ARCHIVE 7 USB flash helper</description>
+    <description xml:lang="zh_CN">运行 ARCHIVE 7 的 USB 启动盘写入组件</description>
+    <message>ARCHIVE 7 需要管理员权限将镜像写入 USB 设备</message>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/archive7/resources/tools/bin/a7-flash-helper</annotate>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+  </action>
+</policyconfig>

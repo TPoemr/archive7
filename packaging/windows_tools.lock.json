@@ -1,0 +1,328 @@
+{
+  "schema": 1,
+  "artifacts": [
+    {
+      "id": "sevenzip-bootstrap",
+      "version": "26.06",
+      "url": "https://github.com/ip7z/7zip/releases/download/26.06/7zr.exe",
+      "sha256": "e80db2dad715a6c5adabe292d31ed54e11f4e9b99ca349827b50573b175891bc",
+      "format": "raw",
+      "rules": [
+        {"type": "exact", "from": "payload", "to": "bootstrap/7zr.exe"}
+      ]
+    },
+    {
+      "id": "sevenzip",
+      "version": "26.06",
+      "url": "https://github.com/ip7z/7zip/releases/download/26.06/7z2606-extra.7z",
+      "sha256": "396c180f12d2247c24b0b1fcd482c6fc2a2700f61211ffede1061dd971f5e104",
+      "format": "7z",
+      "rules": [
+        {"type": "exact", "from": "x64/7za.exe", "to": "bin/7za.exe"},
+        {"type": "exact", "from": "License.txt", "to": "licenses/7-Zip-LICENSE.txt"},
+        {"type": "exact", "from": "readme.txt", "to": "licenses/7-Zip-README.txt"}
+      ]
+    },
+    {
+      "id": "sevenzip-full",
+      "version": "26.06",
+      "url": "https://github.com/ip7z/7zip/releases/download/26.06/7z2606-x64.msi",
+      "sha256": "6dc822569e777d9a3ecd5ffcbc22b55600af87e6c5d9810a64e8566cf5a4af9f",
+      "format": "msi",
+      "rules": [
+        {"type": "exact", "from": "Files/7-Zip/7z.exe", "to": "bootstrap/7z.exe"},
+        {"type": "exact", "from": "Files/7-Zip/7z.dll", "to": "bootstrap/7z.dll"}
+      ]
+    },
+    {
+      "id": "syncthing",
+      "version": "2.1.7",
+      "url": "https://github.com/syncthing/syncthing/releases/download/v2.1.7/syncthing-windows-amd64-v2.1.7.zip",
+      "sha256": "3ce7da770f546a8d02b65b2e7ee31f2a3b8b7c3f990ede045590cca4172ecfe1",
+      "format": "zip",
+      "rules": [
+        {"type": "glob", "from": "*/syncthing.exe", "to": "bin/syncthing.exe"}
+      ]
+    },
+    {
+      "id": "syncthing-license",
+      "version": "2.1.7",
+      "url": "https://raw.githubusercontent.com/syncthing/syncthing/v2.1.7/LICENSE",
+      "sha256": "3f3d9e0024b1921b067d6f7f88deb4a60cbe7a78e76c64e3f1d7fc3b779b9d04",
+      "format": "raw",
+      "rules": [
+        {"type": "exact", "from": "payload", "to": "licenses/Syncthing-LICENSE.txt"}
+      ]
+    },
+    {
+      "id": "wimlib",
+      "version": "1.14.5",
+      "url": "https://wimlib.net/downloads/wimlib-1.14.5-windows-x86_64-bin.zip",
+      "sha256": "2f446d6fa3866582175f1a22a7be198eeee0aec7aba5b4e04ad25c99eae2d265",
+      "format": "zip",
+      "rules": [
+        {"type": "exact", "from": "wimlib-imagex.exe", "to": "bin/wimlib-imagex.exe"},
+        {"type": "exact", "from": "libwim-15.dll", "to": "lib/wimlib/libwim-15.dll"}
+      ]
+    },
+    {
+      "id": "wimlib-license",
+      "version": "1.14.5",
+      "url": "https://raw.githubusercontent.com/ebiggers/wimlib/v1.14.5/COPYING",
+      "sha256": "1829e594e80000d0158ffb111491171feb8dc78842e3c0f40954489d30779854",
+      "format": "raw",
+      "rules": [
+        {"type": "exact", "from": "payload", "to": "licenses/wimlib-COPYING.txt"}
+      ]
+    },
+    {
+      "id": "poppler",
+      "version": "26.09.0-0",
+      "url": "https://github.com/oschwartz10612/poppler-windows/releases/download/v26.09.0-0/Release-26.09.0-0.zip",
+      "sha256": "7a6f256a0ddf7536182246a5733331bf4677cbcc34f4663774947ad34556c8d0",
+      "format": "zip",
+      "rules": [
+        {"type": "glob", "from": "*/Library/bin/*.exe", "to": "bin/*"},
+        {"type": "glob", "from": "*/Library/bin/*.dll", "to": "lib/poppler/*"},
+        {"type": "exact", "from": "poppler-26.09.0/share/poppler/COPYING", "to": "licenses/Poppler-COPYING.txt"},
+        {"type": "tree", "from": "poppler-26.09.0/share/poppler", "to": "share/poppler"}
+      ]
+    },
+    {
+      "id": "tesseract",
+      "version": "5.4.0.20240606",
+      "url": "https://github.com/UB-Mannheim/tesseract/releases/download/v5.4.0.20240606/tesseract-ocr-w64-setup-5.4.0.20240606.exe",
+      "sha256": "c885fff6998e0608ba4bb8ab51436e1c6775c2bafc2559a19b423e18678b60c9",
+      "format": "7z",
+      "rules": [
+        {"type": "exact", "from": "tesseract.exe", "to": "bin/tesseract.exe"},
+        {"type": "glob", "from": "*.dll", "to": "lib/tesseract/*"},
+        {"type": "exact", "from": "doc/LICENSE", "to": "licenses/Tesseract-LICENSE.txt"},
+        {"type": "exact", "from": "tessdata/eng.traineddata", "to": "tessdata/eng.traineddata"}
+      ]
+    },
+    {
+      "id": "gcab",
+      "version": "1.6-3",
+      "url": "https://repo.msys2.org/mingw/mingw64/mingw-w64-x86_64-gcab-1.6-3-any.pkg.tar.zst",
+      "sha256": "fe63b7cf2db5f13a12802da8deb30df66707bc8bce78110405bbfce73cd05373",
+      "format": "pkg",
+      "sourceUrl": "https://wiki.gnome.org/msitools",
+      "rules": [
+        {"type": "exact", "from": "mingw64/bin/gcab.exe", "to": "bin/gcab.exe"},
+        {"type": "exact", "from": "mingw64/bin/libgcab-1.0-0.dll", "to": "lib/gcab/libgcab-1.0-0.dll"},
+        {"type": "exact", "from": "mingw64/share/licenses/gcab/COPYING", "to": "licenses/gcab-COPYING.txt"}
+      ]
+    },
+    {
+      "id": "gcab-glib2",
+      "version": "2.90.2-1",
+      "url": "https://repo.msys2.org/mingw/mingw64/mingw-w64-x86_64-glib2-2.90.2-1-any.pkg.tar.zst",
+      "sha256": "1b2ebd8a5f6cd6b6b25d2f90f24fb15d9c7a8edac44229ff1b2b25a8f07e8c31",
+      "format": "pkg",
+      "sourceUrl": "https://docs.gtk.org/glib/",
+      "rules": [
+        {"type": "exact", "from": "mingw64/bin/libgio-2.0-0.dll", "to": "lib/gcab/libgio-2.0-0.dll"},
+        {"type": "exact", "from": "mingw64/bin/libglib-2.0-0.dll", "to": "lib/gcab/libglib-2.0-0.dll"},
+        {"type": "exact", "from": "mingw64/bin/libgmodule-2.0-0.dll", "to": "lib/gcab/libgmodule-2.0-0.dll"},
+        {"type": "exact", "from": "mingw64/bin/libgobject-2.0-0.dll", "to": "lib/gcab/libgobject-2.0-0.dll"},
+        {"type": "exact", "from": "mingw64/bin/libgthread-2.0-0.dll", "to": "lib/gcab/libgthread-2.0-0.dll"},
+        {"type": "exact", "from": "mingw64/share/licenses/glib2/COPYING", "to": "licenses/gcab-glib2-COPYING.txt"}
+      ]
+    },
+    {
+      "id": "gcab-gettext-runtime",
+      "version": "1.0-1",
+      "url": "https://repo.msys2.org/mingw/mingw64/mingw-w64-x86_64-gettext-runtime-1.0-1-any.pkg.tar.zst",
+      "sha256": "be68d7f260633284b910c588c6d82ee304a81c8817a686d2cd9df83f872c27af",
+      "format": "pkg",
+      "sourceUrl": "https://www.gnu.org/software/gettext/",
+      "rules": [
+        {"type": "exact", "from": "mingw64/bin/libintl-8.dll", "to": "lib/gcab/libintl-8.dll"},
+        {"type": "exact", "from": "mingw64/share/licenses/gettext-runtime/COPYING", "to": "licenses/gcab-gettext-COPYING.txt"}
+      ]
+    },
+    {
+      "id": "gcab-zlib",
+      "version": "1.4-2",
+      "url": "https://repo.msys2.org/mingw/mingw64/mingw-w64-x86_64-zlib-1.4-2-any.pkg.tar.zst",
+      "sha256": "2a065fb3311d6c08bd2c7431a092b912ade08a83954474e06ea4eb0479d908cd",
+      "format": "pkg",
+      "sourceUrl": "https://zlib.net/",
+      "rules": [
+        {"type": "exact", "from": "mingw64/bin/zlib1.dll", "to": "lib/gcab/zlib1.dll"},
+        {"type": "exact", "from": "mingw64/bin/libz-1.dll", "to": "lib/gcab/libz-1.dll"},
+        {"type": "exact", "from": "mingw64/share/licenses/zlib/LICENSE", "to": "licenses/gcab-zlib-LICENSE.txt"}
+      ]
+    },
+    {
+      "id": "gcab-pcre2",
+      "version": "10.49-2",
+      "url": "https://repo.msys2.org/mingw/mingw64/mingw-w64-x86_64-pcre2-10.49-2-any.pkg.tar.zst",
+      "sha256": "60211e4d11e0a891f9a55d8bbe8702c4cddace3a68967ac8eb82f1cffdcfca5f",
+      "format": "pkg",
+      "sourceUrl": "https://www.pcre.org/",
+      "rules": [
+        {"type": "exact", "from": "mingw64/bin/libpcre2-8-0.dll", "to": "lib/gcab/libpcre2-8-0.dll"},
+        {"type": "exact", "from": "mingw64/share/licenses/pcre2/COPYING", "to": "licenses/gcab-pcre2-COPYING.txt"}
+      ]
+    },
+    {
+      "id": "gcab-libffi",
+      "version": "3.8.2-1",
+      "url": "https://repo.msys2.org/mingw/mingw64/mingw-w64-x86_64-libffi-3.8.2-1-any.pkg.tar.zst",
+      "sha256": "4cdafb7fb4a446219cd36e334eda4689130faea84994680e2a29a2fa4e5329ad",
+      "format": "pkg",
+      "sourceUrl": "https://sourceware.org/libffi/",
+      "rules": [
+        {"type": "exact", "from": "mingw64/bin/libffi-8.dll", "to": "lib/gcab/libffi-8.dll"},
+        {"type": "exact", "from": "mingw64/share/licenses/libffi/LICENSE", "to": "licenses/gcab-libffi-LICENSE.txt"}
+      ]
+    },
+    {
+      "id": "gcab-libiconv",
+      "version": "1.19.1-1",
+      "url": "https://repo.msys2.org/mingw/mingw64/mingw-w64-x86_64-libiconv-1.19.1-1-any.pkg.tar.zst",
+      "sha256": "50e915aa36fdbe6c84acc8954e939275609ba051cdb4eeeff3884453c28efde0",
+      "format": "pkg",
+      "sourceUrl": "https://www.gnu.org/software/libiconv/",
+      "rules": [
+        {"type": "exact", "from": "mingw64/bin/libiconv-2.dll", "to": "lib/gcab/libiconv-2.dll"},
+        {"type": "exact", "from": "mingw64/share/licenses/libiconv/COPYING", "to": "licenses/gcab-libiconv-COPYING.txt"},
+        {"type": "exact", "from": "mingw64/share/licenses/libiconv/COPYING.LIB", "to": "licenses/gcab-libiconv-COPYING.LIB.txt"}
+      ]
+    },
+    {
+      "id": "xorriso",
+      "version": "1.5.8.2-1",
+      "url": "https://repo.msys2.org/msys/x86_64/xorriso-1.5.8.2-1-x86_64.pkg.tar.zst",
+      "sha256": "d97aed8ea0be8a247af5487aa3fc0790fcf488da9fc5c4964e7d73e5542b1036",
+      "format": "pkg",
+      "sourceUrl": "https://www.gnu.org/software/xorriso/",
+      "rules": [
+        {"type": "exact", "from": "usr/bin/xorriso.exe", "to": "bin/xorriso.exe"},
+        {"type": "exact", "from": ".PKGINFO", "to": "licenses/xorriso-PKGINFO.txt"}
+      ]
+    },
+    {
+      "id": "xorriso-license",
+      "version": "3.0",
+      "url": "https://www.gnu.org/licenses/gpl-3.0.txt",
+      "sha256": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986",
+      "format": "raw",
+      "rules": [
+        {"type": "exact", "from": "payload", "to": "licenses/xorriso-GPL-3.0.txt"}
+      ]
+    },
+    {
+      "id": "xorriso-msys2-runtime",
+      "version": "3.6.9-2",
+      "url": "https://repo.msys2.org/msys/x86_64/msys2-runtime-3.6.9-2-x86_64.pkg.tar.zst",
+      "sha256": "20f39ad6d0fd2aae93ca84c2e9efbe567d3d7f5d465dc0810b700d7cbac0c3a4",
+      "format": "pkg",
+      "sourceUrl": "https://www.msys2.org/",
+      "rules": [
+        {"type": "exact", "from": "usr/bin/msys-2.0.dll", "to": "lib/xorriso/msys-2.0.dll"},
+        {"type": "exact", "from": "usr/share/doc/Cygwin/COPYING", "to": "licenses/xorriso-msys2-COPYING.txt"},
+        {"type": "exact", "from": "usr/share/doc/Cygwin/CYGWIN_LICENSE", "to": "licenses/xorriso-msys2-LICENSE.txt"}
+      ]
+    },
+    {
+      "id": "xorriso-libbz2",
+      "version": "1.0.8-4",
+      "url": "https://repo.msys2.org/msys/x86_64/libbz2-1.0.8-4-x86_64.pkg.tar.zst",
+      "sha256": "89fb0e1478b22b80effda55ab4ae7549388d01245d3841a096d8a2d63236c2a1",
+      "format": "pkg",
+      "sourceUrl": "https://sourceware.org/git/?p=bzip2.git",
+      "rules": [
+        {"type": "exact", "from": "usr/bin/msys-bz2-1.dll", "to": "lib/xorriso/msys-bz2-1.dll"},
+        {"type": "exact", "from": ".PKGINFO", "to": "licenses/xorriso-libbz2-PKGINFO.txt"}
+      ]
+    },
+    {
+      "id": "xorriso-libiconv",
+      "version": "1.19.1-1",
+      "url": "https://repo.msys2.org/msys/x86_64/libiconv-1.19.1-1-x86_64.pkg.tar.zst",
+      "sha256": "74efd2897aab2c68e465c6554e615d40c3c83d2e0a51a87309851030ca794cb9",
+      "format": "pkg",
+      "sourceUrl": "https://www.gnu.org/software/libiconv/",
+      "rules": [
+        {"type": "glob", "from": "usr/bin/*.dll", "to": "lib/xorriso/*"},
+        {"type": "exact", "from": ".PKGINFO", "to": "licenses/xorriso-libiconv-PKGINFO.txt"}
+      ]
+    },
+    {
+      "id": "xorriso-libreadline",
+      "version": "8.3.006-2",
+      "url": "https://repo.msys2.org/msys/x86_64/libreadline-8.3.006-2-x86_64.pkg.tar.zst",
+      "sha256": "e6c44cca4dcfd3821a4bcfca36bfef244af184e6963076bfcb15727001bfe8d2",
+      "format": "pkg",
+      "sourceUrl": "https://tiswww.cwru.edu/php/chet/readline/rltop.html",
+      "rules": [
+        {"type": "glob", "from": "usr/bin/*.dll", "to": "lib/xorriso/*"},
+        {"type": "exact", "from": ".PKGINFO", "to": "licenses/xorriso-libreadline-PKGINFO.txt"}
+      ]
+    },
+    {
+      "id": "xorriso-zlib",
+      "version": "1.4-1",
+      "url": "https://repo.msys2.org/msys/x86_64/zlib-1.4-1-x86_64.pkg.tar.zst",
+      "sha256": "bafd3abf8b773ec28b6571d465a53a4e7afed4824cc1eec52f3bfbd6fa556ab9",
+      "format": "pkg",
+      "sourceUrl": "https://zlib.net/",
+      "rules": [
+        {"type": "exact", "from": "usr/bin/msys-z.dll", "to": "lib/xorriso/msys-z.dll"},
+        {"type": "exact", "from": "usr/share/licenses/zlib/LICENSE", "to": "licenses/xorriso-zlib-LICENSE.txt"}
+      ]
+    },
+    {
+      "id": "xorriso-gcc-libs",
+      "version": "16.2.0-1",
+      "url": "https://repo.msys2.org/msys/x86_64/gcc-libs-16.2.0-1-x86_64.pkg.tar.zst",
+      "sha256": "50e1bbbb1b4186ba1ed8c08cdbb5c0a8c2343e4b5747bace24273e26fb148471",
+      "format": "pkg",
+      "sourceUrl": "https://gcc.gnu.org/",
+      "rules": [
+        {"type": "glob", "from": "usr/bin/*.dll", "to": "lib/xorriso/*"},
+        {"type": "exact", "from": "usr/share/licenses/gcc-libs/COPYING.LIB", "to": "licenses/xorriso-gcc-COPYING.LIB.txt"},
+        {"type": "exact", "from": "usr/share/licenses/gcc-libs/COPYING3", "to": "licenses/xorriso-gcc-COPYING3.txt"},
+        {"type": "exact", "from": "usr/share/licenses/gcc-libs/RUNTIME.LIBRARY.EXCEPTION", "to": "licenses/xorriso-gcc-RUNTIME.EXCEPTION.txt"}
+      ]
+    },
+    {
+      "id": "xorriso-ncurses",
+      "version": "6.6-2",
+      "url": "https://repo.msys2.org/msys/x86_64/ncurses-6.6-2-x86_64.pkg.tar.zst",
+      "sha256": "828c92f09b17f00d3b49362fcfa4affa58e5e50e238f290ea36eb7a690da3acb",
+      "format": "pkg",
+      "sourceUrl": "https://invisible-island.net/ncurses/",
+      "rules": [
+        {"type": "glob", "from": "usr/bin/*.dll", "to": "lib/xorriso/*"},
+        {"type": "exact", "from": "usr/share/licenses/ncurses/LICENSE", "to": "licenses/xorriso-ncurses-LICENSE.txt"}
+      ]
+    },
+    {
+      "id": "antiword",
+      "version": "0.37-3",
+      "url": "https://repo.msys2.org/mingw/mingw64/mingw-w64-x86_64-antiword-0.37-3-any.pkg.tar.zst",
+      "sha256": "b8d5d9d38cdabbb4bfda9764f34036ab50f15c3b062a9e4a6713468cc41c1801",
+      "format": "pkg",
+      "sourceUrl": "https://github.com/grobian/antiword/archive/refs/heads/main.tar.gz",
+      "rules": [
+        {"type": "exact", "from": "mingw64/bin/antiword.exe", "to": "bin/antiword.exe"},
+        {"type": "tree", "from": "mingw64/share/antiword", "to": "share/antiword"},
+        {"type": "exact", "from": ".PKGINFO", "to": "licenses/antiword-PKGINFO.txt"}
+      ]
+    },
+    {
+      "id": "antiword-license",
+      "version": "0.37",
+      "url": "https://raw.githubusercontent.com/grobian/antiword/main/LICENSE",
+      "sha256": "8177f97513213526df2cf6184d8ff986c675afb514d4e68a404010521b880643",
+      "format": "raw",
+      "rules": [
+        {"type": "exact", "from": "payload", "to": "licenses/antiword-LICENSE.txt"}
+      ]
+    }
+  ]
+}

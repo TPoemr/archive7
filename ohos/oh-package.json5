@@ -1,0 +1,7 @@
+{
+  "modelVersion": "5.0.0",
+  "name": "archive7",
+  "version": "7.2.4",
+  "description": "ARCHIVE 7 — 基于 7-Zip 的跨平台归档工作台",
+  "dependencies": {}
+}

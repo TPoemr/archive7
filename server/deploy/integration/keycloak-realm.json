@@ -1,0 +1,44 @@
+{
+  "realm": "archive7",
+  "enabled": true,
+  "sslRequired": "none",
+  "registrationAllowed": false,
+  "resetPasswordAllowed": false,
+  "clients": [
+    {
+      "clientId": "archive7-desktop",
+      "name": "ARCHIVE 7 integration client",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "bearerOnly": false,
+      "standardFlowEnabled": true,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "secret": "integration-client-secret",
+      "redirectUris": ["http://127.0.0.1:18082/v1/auth/oidc/callback"],
+      "webOrigins": [],
+      "attributes": {
+        "pkce.code.challenge.method": "S256"
+      }
+    }
+  ],
+  "users": [
+    {
+      "username": "oidc-alice",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Alice",
+      "lastName": "OIDC",
+      "email": "alice@example.com",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "integration-password",
+          "temporary": false
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,57 @@
+services:
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.4
+    command:
+      - start-dev
+      - --import-realm
+      - --hostname-strict=false
+      - --health-enabled=true
+    environment:
+      KC_HEALTH_ENABLED: "true"
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: integration-admin-password
+    ports:
+      - "127.0.0.1:18080:8080"
+      - "127.0.0.1:19090:9000"
+    volumes:
+      - ./integration/keycloak-realm.json:/opt/keycloak/data/import/archive7-realm.json:ro
+    healthcheck:
+      test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/9000; printf 'GET /health/ready HTTP/1.0\\r\\n\\r\\n' >&3; grep -q '200 OK' <&3"]
+      interval: 5s
+      timeout: 5s
+      retries: 60
+
+  openldap:
+    image: docker.io/osixia/openldap:1.5.0
+    environment:
+      LDAP_ORGANISATION: ARCHIVE 7
+      LDAP_DOMAIN: example.com
+      LDAP_ADMIN_PASSWORD: integration-admin-password
+      LDAP_TLS: "false"
+      LDAP_READONLY_USER: "false"
+    ports:
+      - "127.0.0.1:1389:389"
+    healthcheck:
+      test: ["CMD", "ldapsearch", "-x", "-H", "ldap://127.0.0.1", "-D", "cn=admin,dc=example,dc=com", "-w", "integration-admin-password", "-b", "dc=example,dc=com", "-s", "base"]
+      interval: 5s
+      timeout: 5s
+      retries: 60
+
+  localstack:
+    image: docker.io/localstack/localstack:4.7
+    environment:
+      SERVICES: kms,s3
+      DEBUG: "0"
+      GATEWAY_LISTEN: 127.0.0.1:4566
+    ports:
+      - "127.0.0.1:14566:4566"
+    volumes:
+      - localstack-integration-data:/var/lib/localstack
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://127.0.0.1:4566/_localstack/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 60
+
+volumes:
+  localstack-integration-data:

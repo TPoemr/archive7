@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=ARCHIVE 7
+GenericName=归档工作台
+Comment=基于 7-Zip 的跨平台归档工作台
+Exec=archive7 %F
+TryExec=archive7
+Icon=archive7
+Terminal=false
+Categories=Utility;Archiving;Compression;FileTools;GTK;
+Keywords=archive;zip;7z;compress;extract;归档;压缩;解压;
+StartupNotify=true
+StartupWMClass=archive7
+MimeType=application/x-7z-compressed;application/zip;application/x-rar;application/x-tar;application/gzip;application/x-bzip2;application/x-xz;application/zstd;application/x-iso9660-image;application/vnd.ms-cab-compressed;application/x-lzh-compressed;application/x-arj;application/x-cpio;application/x-rpm;application/x-debian-package;application/vnd.ms-wim;application/x-compress;application/x-lzma;application/x-xar;
+

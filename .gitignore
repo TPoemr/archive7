@@ -1,0 +1,111 @@
+# Flutter / Dart 构建产物与缓存
+build/
+.dart_tool/
+.cache/
+__pycache__/
+.tmp/
+.flutter-plugins
+.flutter-plugins-dependencies
+*.dill
+*.dill.track.dill
+
+# IDE
+.idea/
+*.iml
+.vscode/
+
+# 原生构建产物（源码保留，产物由 native/build_native.sh 重建）
+native/build/
+native/third_party/*/build/
+*.o
+*.a
+*.so
+*.so.*
+*.dylib
+*.dll
+*.lib
+
+# 打包产物（脚本保留，安装包不入库）
+packaging/arch/*.pkg.tar.zst
+packaging/arch/pkg/
+packaging/arch/src/
+*.pkg.tar.*
+*.AppImage
+*.deb
+*.rpm
+*.msix
+*.exe
+
+# 鸿蒙构建产物
+ohos/**/build/
+ohos/**/.preview/
+ohos/**/oh_modules/
+ohos/**/*.har
+
+# 本地自建发布服务产物（真实资产由 tool/release_assets.py 生成）
+tool/release_out/
+
+# 系统与杂项
+.DS_Store
+*.log
+*.backup-*
+
+# 鸿蒙（OHOS）构建产物与本机配置
+native/7zcore/build/
+ohos/.hvigor/
+ohos/build/
+ohos/entry/build/
+ohos/local.properties
+ohos/oh_modules/
+ohos/entry/oh_modules/
+
+# 签名配置：含证书口令，只保留模板（见 ohos/build-profile.json5.example 约定）
+ohos/entry/src/main/resources/rawfile/flutter_assets/
+
+# 敏感凭据与本地秘密
+# 只针对根目录与专用目录，不用 *token* / *secret* 这类宽泛模式，
+# 避免误伤 lib/ 下名字含 token 的源码（如 theme/tokens.dart）。
+/.env
+/.env.*
+!/.env.example
+/*.pem
+/*.key
+/*.p12
+/secrets/
+/.secrets/
+/local-secrets/
+
+# 发布产物（可复现生成，不入库）
+tool/release_out/
+
+# deb 打包产物（可复现生成，不入库）
+packaging/deb/out/
+
+# ── 开源前清理：本地开发与内部资料（不上传）─────────────────
+.workbuddy/
+项目工程进度.MD
+代码审查报告_*.md
+安全可信可靠评估_*.md
+依赖安全审计_*.md
+报告*.MD
+
+# 个人开发脚本（含本机绝对路径）
+tool/launch_user.sh
+tool/serve_user.sh
+tool/export_icons.py
+tool/fix_imports.py
+tool/shoot.js
+tool/shoot_linux.py
+tool/shoot_serve.js
+
+# 鸿蒙签名配置（含证书路径与 profile 标识）
+ohos/build-profile.json5
+
+# 原生构建产物
+native/build/
+native/7zcore/build/
+native/probe/build/
+tool/grub-i386-pc/
+
+# Windows 分发产物（Setup.exe + ZIP，可重建，不入库）
+dist/

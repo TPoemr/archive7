@@ -1,0 +1,16 @@
+dn: ou=people,dc=example,dc=com
+objectClass: organizationalUnit
+objectClass: top
+ou: people
+
+dn: uid=ldap-alice,ou=people,dc=example,dc=com
+objectClass: inetOrgPerson
+objectClass: organizationalPerson
+objectClass: person
+objectClass: top
+uid: ldap-alice
+cn: Alice LDAP
+sn: LDAP
+givenName: Alice
+mail: ldap-alice@example.com
+userPassword: integration-password

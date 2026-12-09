@@ -1,0 +1,15 @@
+mpv	https://mirrors.ustc.edu.cn/archlinux/extra/os/x86_64/mpv-1:0.42.0-3-x86_64.pkg.tar.zst	7b04b820ad1649732e7dbc27707c656101e5a694944f6606376004ca774384e4	mpv-download/mpv.pkg.tar.zst	mpv-prefix
+mujs	https://mirrors.ustc.edu.cn/archlinux/extra/os/x86_64/mujs-1.3.11-1-x86_64.pkg.tar.zst	339d220f7dd71fa0728db6c7cd588f230ced720354775dc2b639d1507d3eae38	mpv-download/mujs.pkg.tar.zst	mpv-prefix
+libsixel	https://mirrors.ustc.edu.cn/archlinux/extra/os/x86_64/libsixel-1.10.5-1-x86_64.pkg.tar.zst	c9569636dd03f2833720f8cb3b565c0944117fb10dc06a54d7c442a50a27072f	mpv-download/libsixel.pkg.tar.zst	mpv-prefix
+libxpresent	https://mirrors.ustc.edu.cn/archlinux/extra/os/x86_64/libxpresent-1.0.2-1-x86_64.pkg.tar.zst	78552cf8ae3218508dfd32317dd0d9bb99376266a372738bb4eaed4d745c41bc	mpv-download/libxpresent.pkg.tar.zst	mpv-prefix
+patchelf	https://mirrors.ustc.edu.cn/archlinux/extra/os/x86_64/patchelf-0.19.3-1-x86_64.pkg.tar.zst	e7ce2ec6519704de0ca3695ff4697f8a9514726d7cb34b43f5d90ab468909f40	mpv-download/patchelf.pkg.tar.zst	patchelf
+tesseract	https://mirrors.ustc.edu.cn/archlinux/extra/os/x86_64/tesseract-5.5.5-1-x86_64.pkg.tar.zst	ecfefd95904077fce2a64e58cf254cfce6ed6d849ad9ddd5e979838e07c42c34	ocr-download/tesseract.pkg.tar.zst	ocr-prefix
+leptonica	https://mirrors.ustc.edu.cn/archlinux/extra/os/x86_64/leptonica-1.87.0-2-x86_64.pkg.tar.zst	f7a239ee5f8492edfd6b2e61b3c7d4371ab27990db8f10de5bbbdadc50fafb71	ocr-download/leptonica.pkg.tar.zst	ocr-prefix
+catdoc	https://mirrors.ustc.edu.cn/archlinux/extra/os/x86_64/catdoc-0.95-6-x86_64.pkg.tar.zst	658ea231a0295719e5aac86d2ce483ba153740619dbfd281b1d7a49e6d20f08a	catdoc-download/catdoc.pkg.tar.zst	catdoc-prefix
+antiword	https://mirrors.ustc.edu.cn/archlinux/extra/os/x86_64/antiword-0.37-12-x86_64.pkg.tar.zst	0840830b1e25bf10af3f8c4debb4bc767483ddc3404af21a7f3711d5bcb4f089	catdoc-download/antiword.pkg.tar.zst	catdoc-prefix
+wimlib	https://mirrors.ustc.edu.cn/archlinux/extra/os/x86_64/wimlib-1.14.5-4-x86_64.pkg.tar.zst	2f188717548b7bdd7fff4d63fb5870b0db69b579b84adedf02383554459f68af	extra-download/wimlib.pkg.tar.zst	extra-prefix
+gcab	https://mirrors.ustc.edu.cn/archlinux/extra/os/x86_64/gcab-1.6-2-x86_64.pkg.tar.zst	d9855c9847d665934f21f273580aeddb64bc9063149e8fda45809baa327cad84	extra-download/gcab.pkg.tar.zst	extra-prefix
+libburn	https://mirrors.ustc.edu.cn/archlinux/extra/os/x86_64/libburn-1.5.8-1-x86_64.pkg.tar.zst	ad1d122cad730d827dbcac09f554556b35d2516a9aebcef01db337dc268cdfa8	extra-download/libburn.pkg.tar.zst	extra-prefix
+libisofs	https://mirrors.ustc.edu.cn/archlinux/extra/os/x86_64/libisofs-1.5.8.2-2-x86_64.pkg.tar.zst	ede3c95bf2b4065dc0f4719b33af99e3cc23eb2a5731049d1a91c6709f990d52	extra-download/libisofs.pkg.tar.zst	extra-prefix
+libisoburn	https://mirrors.ustc.edu.cn/archlinux/extra/os/x86_64/libisoburn-1.5.8.2-1-x86_64.pkg.tar.zst	8702472232e805676e46961948ef28980c97c56329cbc00e9861ba2218892beb	extra-download/libisoburn.pkg.tar.zst	extra-prefix
+fuse-zip	https://mirrors.ustc.edu.cn/archlinux/extra/os/x86_64/fuse-zip-0.7.2-4-x86_64.pkg.tar.zst	0da836546142ffc0b4008d1108a226d5df4da6974d36604e5538deeddd4ad88e	extra-download/fuse-zip.pkg.tar.zst	extra-prefix

@@ -1,0 +1,224 @@
+name: CI
+
+# 门禁语义：
+#   analyze → 必须 0 issue（--fatal-infos，含 info 级 lint）；
+#   test    → 必须全绿。
+#
+# 关于「环境依赖测试」：不靠 continue-on-error 掩盖，而是由测试自身探测能力后
+# 精确 SKIP（见 test/support/env_capabilities.dart）——
+# 缺 /dev/fuse、文件系统未开 ACL、无法设置 mtime、以 root 运行时，
+# 相关用例会显示 SKIP + 原因，而不是 FAIL。因此单一 test job 即可是真门禁：
+# 真正执行了却失败的，一定是代码问题。
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+  # 依赖漏洞是「随时间新增」的：今天干净的依赖，下个月可能被披露漏洞。
+  # 因此单独按周审计，不放进 PR 门禁（外部 API 抖动会造成误报红）。
+  schedule:
+    - cron: '0 2 * * 1'   # 每周一 02:00 UTC
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # 与 pubspec.yaml 的 `sdk: ^3.5.4` 对齐；升级 Flutter 时同步改这里。
+  FLUTTER_VERSION: '3.27.4'
+
+jobs:
+  analyze:
+    name: 静态分析（严格）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - name: 还原依赖
+        run: flutter pub get
+
+      - name: 还原服务端依赖
+        working-directory: server
+        run: dart pub get
+
+      # --fatal-infos：连 info 级 lint 也算失败。
+      # 这把 analysis_options.yaml 里启用的规则变成真正的门禁，而不是建议。
+      - name: flutter analyze --fatal-infos
+        run: flutter analyze --fatal-infos
+
+  test:
+    name: 单元与集成测试
+    runs-on: ubuntu-latest
+    needs: analyze
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      # 测试依赖真实工具链：7-Zip、bsdtar（复合 TAR）、xz（分卷）、
+      # acl/attr（权限与 xattr 用例）、libsecret（密钥环）。
+      # 引擎探测顺序为 ['7zz','7z','7za','7zr']，apt 的 p7zip-full 提供 `7z`。
+      - name: 安装测试所需的外部工具
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            p7zip-full \
+            libarchive-tools \
+            libsecret-tools \
+            acl \
+            attr \
+            xz-utils \
+            file
+
+      - name: 确认工具可用
+        run: |
+          for t in 7z bsdtar xz file; do
+            printf '%-8s ' "$t"
+            command -v "$t" || { echo "缺失：$t"; exit 1; }
+          done
+          echo 'secret-tool（可选，缺失时密钥环测试自动降级）:'
+          command -v secret-tool || true
+
+      - name: 还原依赖
+        run: flutter pub get
+
+      # 缺能力的用例会自行 SKIP 并打印原因，因此这里无需分流。
+      #
+      # --concurrency=2：本项目有若干 I/O 密集型用例（7-Zip 解包、FUSE 挂载、
+      # 发布资产端到端），在并发度较高时会因磁盘/子进程争抢而偶发超时。
+      # 降到 2 可消除这类假失败，同时仍比串行快。
+      - name: flutter test
+        run: flutter test --concurrency=2 --reporter expanded
+
+  windows-build:
+    name: Windows Runner 构建门禁
+    runs-on: windows-latest
+    needs: analyze
+    env:
+      A7_MANIFEST_URL: ${{ vars.A7_MANIFEST_URL }}
+      A7_PRESET_MARKET_URL: ${{ vars.A7_PRESET_MARKET_URL }}
+      A7_RELEASE_KEY_ID: ${{ vars.A7_RELEASE_KEY_ID }}
+      A7_RELEASE_PUBLIC_KEY_HEX: ${{ vars.A7_RELEASE_PUBLIC_KEY_HEX }}
+      A7_CERTIFICATE_BASE64: ${{ secrets.A7_CERTIFICATE_BASE64 }}
+      A7_CERTIFICATE_PASSWORD: ${{ secrets.A7_CERTIFICATE_PASSWORD }}
+      A7_TIMESTAMP_URL: ${{ secrets.A7_TIMESTAMP_URL }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - name: 还原依赖
+        run: flutter pub get
+
+      - name: 装配固定版本 Windows 工具
+        run: python packaging/fetch_windows_tools.py
+
+      - name: 验证 Windows 工具装配脚本
+        run: python -m unittest discover -s packaging -p test_windows_tools.py
+
+      - name: 运行 Windows 平台回归
+        shell: pwsh
+        run: |
+          $env:PATH = "$env:GITHUB_WORKSPACE\.cache\windows-tools\root\bin;$env:PATH"
+          flutter test --concurrency=2 --reporter expanded
+
+      - name: 缓存固定版本 Windows 工具
+        uses: actions/cache@v4
+        with:
+          path: .cache/windows-tools
+          key: windows-tools-${{ hashFiles('packaging/windows_tools.lock.json') }}
+
+      - name: 安装固定版本 Inno Setup
+        shell: pwsh
+        run: |
+          $installer = Join-Path $env:RUNNER_TEMP 'innosetup-7.1.1-x64.exe'
+          Invoke-WebRequest -Uri 'https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x64.exe' -OutFile $installer
+          Start-Process -FilePath $installer -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait
+          $iscc = 'C:\Program Files (x86)\Inno Setup 7\ISCC.exe'
+          if (-not (Test-Path -LiteralPath $iscc)) { throw 'Inno Setup compiler was not installed.' }
+          "A7_ISCC_PATH=$iscc" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: 配置发布签名
+        shell: pwsh
+        run: |
+          if ($env:A7_CERTIFICATE_BASE64) {
+            $certificate = Join-Path $env:RUNNER_TEMP 'archive7-signing.pfx'
+            [System.IO.File]::WriteAllBytes($certificate, [Convert]::FromBase64String($env:A7_CERTIFICATE_BASE64))
+            "A7_CERTIFICATE_PATH=$certificate" | Out-File -FilePath $env:GITHUB_ENV -Append
+          }
+
+      - name: 构建 Windows Runner、ZIP 与安装器
+        shell: pwsh
+        run: ./packaging/build_windows.ps1 -RequireTools:$true -BuildInstaller
+
+      - name: 验证安装器安装、升级与卸载
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem 'dist/windows/*-setup.exe' | Select-Object -First 1
+          if (-not $setup) { throw 'Setup.exe was not produced.' }
+          $testRoot = Join-Path $env:RUNNER_TEMP 'archive7-installer-test'
+          $appRoot = Join-Path $testRoot 'app'
+          New-Item -ItemType Directory -Path $testRoot -Force | Out-Null
+          $arguments = @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/DIR=$appRoot")
+          Start-Process -FilePath $setup.FullName -ArgumentList $arguments -Wait
+          if (-not (Test-Path "$appRoot\archive7.exe")) { throw 'Installed archive7.exe is missing.' }
+          $process = Start-Process -FilePath "$appRoot\archive7.exe" -WorkingDirectory $appRoot -PassThru
+          Start-Sleep -Seconds 5
+          if ($process.HasExited) { throw 'Installed application exited during smoke test.' }
+          Stop-Process -Id $process.Id -Force
+          Start-Process -FilePath $setup.FullName -ArgumentList $arguments -Wait
+          if (-not (Test-Path "$appRoot\archive7.exe")) { throw 'Upgrade removed archive7.exe.' }
+          $uninstaller = Join-Path $appRoot 'unins000.exe'
+          Start-Process -FilePath $uninstaller -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait
+          if (Test-Path $appRoot) { throw 'Uninstall left the application directory behind.' }
+
+      - name: 上传 Windows 构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: archive7-windows-x64
+          path: dist/windows/*
+
+  audit:
+    name: 依赖 CVE 审计（每周 + 手动）
+    runs-on: ubuntu-latest
+    # 只在定时或手动触发时跑；PR 由 analyze/test 把关，避免外部 API 抖动误报。
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - name: 还原依赖
+        run: flutter pub get
+
+      # 审计需要 vercmp 比较 Arch 版本（pacman 提供）与 jq 无必然依赖，故装 pacman-contrib。
+      - name: 安装版本比较工具
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pacman-package-manager ||             echo 'pacman 不可用，脚本将退化为字符串比较'
+
+      - name: 运行依赖审计
+        run: python3 tool/audit_deps.py

@@ -1,0 +1,33 @@
+# 静态分析配置。
+#
+# 基线：flutter_lints 推荐集。在此基础上**显式启用**下列更严格的规则，
+# 目的是让 CI 的 `flutter analyze --fatal-infos` 能挡住真正的隐患，
+# 而不是只挡编译错误。
+include: package:flutter_lints/flutter.yaml
+
+linter:
+  rules:
+    # ── 异步正确性（最重要）────────────────────────────────
+    # 忘记 await 是异步代码最常见的静默 bug：异常被吞、顺序错乱。
+    unawaited_futures: true
+    # 跨越 await 后使用 BuildContext：页面已卸载会抛 setState after dispose。
+    use_build_context_synchronously: true
+
+    # ── 生产代码卫生 ───────────────────────────────────────
+    # 调试 print 会绕过日志系统、在 release 里污染 stdout。
+    # 例外：lib/app.dart 的自检钩子已在文件头显式 ignore 并说明原因。
+    avoid_print: true
+
+    # ── 常量与性能 ─────────────────────────────────────────
+    # 这些直接影响 widget 重建开销，不是纯风格问题。
+    prefer_const_constructors: true
+    prefer_const_declarations: true
+    prefer_const_literals_to_create_immutables: true
+
+    # ── 可读性 ─────────────────────────────────────────────
+    # 显式返回类型让「这个函数返回什么」不必靠推断。
+    always_declare_return_types: true
+    # 不重新赋值的局部变量应为 final，减少意外修改。
+    prefer_final_locals: true
+    # 只用单引号，避免同一项目里两种引号混排。
+    prefer_single_quotes: true

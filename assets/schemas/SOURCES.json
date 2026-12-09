@@ -1,0 +1,45 @@
+{
+  "schemas": [
+    {
+      "name": "EAD 2002 W3C Schema",
+      "version": "20210412",
+      "publisher": "Society of American Archivists and Library of Congress",
+      "source": "https://www.loc.gov/ead/ead.xsd",
+      "localFile": "ead-2002.xsd",
+      "modification": "XLink import rewritten to bundled xlink.xsd"
+    },
+    {
+      "name": "METS XML Schema",
+      "version": "1.12.1",
+      "publisher": "Digital Library Federation / Library of Congress",
+      "source": "https://www.loc.gov/standards/mets/mets.xsd",
+      "localFile": "mets-1.12.1.xsd",
+      "license": "CC0 1.0",
+      "modification": "XLink import rewritten to bundled xlink.xsd"
+    },
+    {
+      "name": "PREMIS XML Schema",
+      "version": "2.0",
+      "publisher": "Library of Congress",
+      "source": "https://www.loc.gov/standards/premis/v2/premis-v2-0.xsd",
+      "localFile": "premis-v2.0.xsd",
+      "modification": "XLink import rewritten to bundled xlink.xsd"
+    },
+    {
+      "name": "XML Schema for XML",
+      "version": "2001",
+      "publisher": "World Wide Web Consortium",
+      "source": "https://www.w3.org/2001/xml.xsd",
+      "localFile": "xml.xsd",
+      "modification": "none"
+    },
+    {
+      "name": "XLink XML Schema",
+      "version": "1.0",
+      "publisher": "World Wide Web Consortium",
+      "source": "https://www.w3.org/1999/xlink.xsd",
+      "localFile": "xlink.xsd",
+      "modification": "Added LoC-compatible attributeGroup aliases and local xml.xsd import"
+    }
+  ]
+}
